@@ -479,9 +479,12 @@ def reenter (ctx : Ctx) (t : Transaction) (moves : Posting → Bool)
         if moves p then
           { p with account := mirror.id, origin := p.origin <|> some sharedId.val }
         else p }
+  -- The copy is written by you, not imported: carrying the bank line's source
+  -- would make it a second import of the same line, which `Core` refuses.
   let theirs : Transaction :=
     { t with
       id := sharedId,
+      source := .manual actor,
       postings :=
         [{ account := bridge.id, amount := ⟨commodity, -held⟩, origin := some t.id.val },
          { account := into.id, amount := ⟨commodity, held⟩, origin := some t.id.val }] }
