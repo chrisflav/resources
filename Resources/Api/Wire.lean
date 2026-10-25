@@ -451,7 +451,14 @@ def txnPatch (ctx : Ctx) (old : Transaction) (j : Json) : IO Transaction := do
   let narration := (getStr? j "narration").getD old.narration
   let postings ←
     match (j.getObjValAs? (Array Json) "postings").toOption with
-    | some ps => ps.toList.mapM (postingOfJson ctx)
+    | some ps => do
+      let fresh ← ps.toList.mapM (postingOfJson ctx)
+      -- The JSON carries no origin or tag, so a posting sent back at the same
+      -- position with the same amount keeps the ones it had: moving a fee leg
+      -- to another account leaves it a fee, and an unmerge still finds it.
+      if fresh.length != old.postings.length then pure fresh
+      else pure <| (fresh.zip old.postings).map fun (p, q) =>
+        if p.amount == q.amount then { p with origin := q.origin, tag := q.tag } else p
     | none => pure old.postings
   let labels ←
     match (j.getObjValAs? (Array String) "labels").toOption with
