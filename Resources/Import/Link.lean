@@ -305,9 +305,13 @@ def tagFeePostings (ctx : Ctx) : IO Nat := do
         rewritten := rewritten.insert txn.val
           { current with postings := current.postings.set i { leg with tag := some "fee" } }
         tagged := tagged + 1
-  let ops := (sortedValues rewritten).map Op.putTransaction
-  if !ops.isEmpty then
-    discard <| ctx.commit "system" ops (kind := "categorise")
+  -- Committed in batches: one event is one envelope, and a sequencer takes at
+  -- most 64 parts in an envelope, so a single event over a long ledger would
+  -- sit at the head of the queue and keep everything after it from syncing.
+  let mut ops := (sortedValues rewritten).map Op.putTransaction
+  while !ops.isEmpty do
+    discard <| ctx.commit "system" (ops.take 64) (kind := "categorise")
+    ops := ops.drop 64
   return tagged
 
 /-! ## Linking transactions that are already in the ledger
