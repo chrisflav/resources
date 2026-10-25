@@ -1551,6 +1551,13 @@ private def viewScenarios : List Scenario :=
       "A leg on an account the room was shown is taken, and a purse of the room needs no \
        opening: it is read off its own id." ⟨"realm-flat"⟩ flatShown
       (.putTransaction (txn "t-seen" [cents flatPurse (-500), cents "acc-food" 500]))
+  , inRealm "a-room-rewrites-a-leg-on-an-account-it-was-shown"
+      "The room speaks for every leg it can see, the accounts it was shown included, so a \
+       rewrite replaces the leg on your own account rather than keeping it beside the new one."
+      ⟨"realm-flat"⟩
+      (afterIn ⟨"realm-flat"⟩ flatShown
+        [.putTransaction (txn "t-seen" [cents flatPurse (-500), cents "acc-food" 500])])
+      (.putTransaction (txn "t-seen" [cents flatPurse (-700), cents "acc-food" 700]))
   , one "a-fuller-reading-replaces-a-redaction"
       "A reading with no purse in it replaces the room's, and the purse leg goes with it \
        rather than being kept as another realm's." flatRedacted

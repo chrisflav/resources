@@ -138,8 +138,8 @@ describe('the conformance vectors', () => {
     expect(formatVersion).toBe(supportedFormatVersion)
   })
 
-  it('ships 242 of them, and none is empty', () => {
-    expect(vectors.length).toBe(242)
+  it('ships 243 of them, and none is empty', () => {
+    expect(vectors.length).toBe(243)
     for (const v of vectors) {
       expect(v.name).not.toBe('')
       expect(v.stateHex).not.toBe('')

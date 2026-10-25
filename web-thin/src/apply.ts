@@ -1116,9 +1116,12 @@ function putTxn(
   // a purse is not one of them: a purse is how *this* reading of an entry shows
   // what it could not see, so it belongs to the reading rather than to another
   // room, and a rewrite replaces it along with everything else this part says.
-  const kept = (old?.postings ?? []).filter(
-    (p) => accountOfId(s, p.account) !== null && realmOfAccount(s, p.account) !== realm,
-  )
+  // What this part can see is what it speaks for: an account the reader holds
+  // and showed this room is not another room's leg to keep beside the new one.
+  const kept = (old?.postings ?? []).filter((p) => {
+    const a = accountOfId(s, p.account)
+    return a !== null && !visible(s, realm, a)
+  })
   // The bound again, on what is about to be written rather than on what the
   // operation carried. `checkBounds` refuses a *submitted* transaction of more
   // than `maxPostings` legs; it says nothing about one an intent *computed*, and

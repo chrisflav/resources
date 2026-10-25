@@ -2259,6 +2259,17 @@ private def roomTests (r : Report) : Report := Id.run do
     (match applyOp withCost Member.selfId Realm.selfId (.putTransaction full) with
      | .ok (st, _) => ((st.txn? ⟨"t-cost"⟩).map (fun t => t.postings.length)) == some 2
      | .error _ => false)
+  -- The room rewriting its own reading. The pot is the host's own account, so
+  -- to the host it is not "another realm's leg": the room was shown it, the
+  -- room's part speaks for it, and a rewrite replaces it rather than keeping
+  -- the old leg beside the new one.
+  let repriced := coreTxn "t-cost"
+    [{ account := ⟨"purse.realm-hut.party-host"⟩, amount := ⟨Commodity.eur, -6000⟩ },
+     cents "acc-hut" 6000] "hut"
+  r := check r "a room rewriting a leg on an account it was shown does not count it twice"
+    (match applyOp withCost host room (.putTransaction repriced) with
+     | .ok (st, _) => ((st.txn? ⟨"t-cost"⟩).map (fun t => t.postings.length)) == some 2
+     | .error _ => false)
   return r
 
 /--

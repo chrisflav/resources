@@ -451,24 +451,25 @@ The legs a write keeps from an earlier reading: under the invariant there are
 none.
 
 Two ways a leg fails to be kept, and between them they cover every leg there
-is. A leg on an account the state holds is a leg of this realm, because the
-invariant says every account it holds is; and a leg on one it does not hold is
-a purse, which belongs to the reading being replaced rather than to another
-room.
+is. A leg on an account the state holds is visible to this realm, because the
+invariant says every account it holds is in it; and a leg on one it does not
+hold is a purse, which belongs to the reading being replaced rather than to
+another room.
 -/
 theorem kept_nil {s : State} {r : RealmId} (h : Inv r s) (id : TxId) :
     ((Option.map (fun x : Transaction => x.postings) (s.txn? id)).getD []).filter
-      (fun p => (s.account? p.account).isSome && s.realmOf p.account != some r) = [] := by
-  cases hold : s.txn? id with
+      (keptLeg s r) = [] := by
+  cases s.txn? id with
   | none => simp
   | some t =>
     simp only [Option.map_some, Option.getD_some]
     refine List.filter_eq_nil_iff.mpr ?_
-    intro p hp
-    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, not_and, Decidable.not_not]
-    intro hs
-    obtain ⟨a, ha⟩ := Option.isSome_iff_exists.mp hs
-    exact realmOf_of_inv h hold ha
+    intro p _
+    cases ha : s.account? p.account with
+    | none => simp [keptLeg, ha]
+    | some a =>
+      have hr : a.realm = r := h.oneRealm p.account.val a ha
+      simp [keptLeg, ha, visible, hr]
 
 /-- A state that differs only in its import fingerprints reads accounts the same way. -/
 private theorem realmOf_fps (s : State) (fps : Std.HashSet String) :

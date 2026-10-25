@@ -835,15 +835,14 @@ theorem realmOf_congr {s t : State} (ha : s.accounts = t.accounts)
   simp only [State.realmOf, State.knows?, State.account?, State.purse?, ha, hm]
 
 /--
-The legs a rewrite keeps are the same in two states holding the same accounts:
-which ones are another realm's, and which are purses of this reading.
+The legs a rewrite keeps are the same in two states holding the same accounts
+and the same realms: which ones this realm cannot see, and which are purses of
+this reading.
 -/
-theorem keptPred_congr {s t : State} (ha : s.accounts = t.accounts) (hm : s.members = t.members)
-    (r : RealmId) :
-    (fun p : Posting => (s.account? p.account).isSome && s.realmOf p.account != some r)
-      = (fun p : Posting => (t.account? p.account).isSome && t.realmOf p.account != some r) := by
+theorem keptPred_congr {s t : State} (ha : s.accounts = t.accounts) (hr : s.realms = t.realms)
+    (r : RealmId) : keptLeg s r = keptLeg t r := by
   funext p
-  simp only [State.account?, ha, realmOf_congr ha hm]
+  simp only [keptLeg, State.account?, ha, visible_congr hr]
 
 /-- The guard a rewrite makes reads the accounts, the realms, the budgets and its own entry. -/
 theorem putGuard_congr {s t : State} (ha : s.accounts = t.accounts) (hr : s.realms = t.realms)
@@ -895,8 +894,7 @@ theorem putTxn_frame {s : State} {au : MemberId} {r : RealmId} {tx : Transaction
       · rw [if_pos hlegs] at hok; simp at hok
       · rw [if_neg hlegs] at hok
         by_cases hlen : ((((s.txn? tx.id).map (·.postings)).getD []).filter
-            (fun p => (s.account? p.account).isSome && s.realmOf p.account != some r)
-            ++ tx.postings).length > maxPostings
+            (keptLeg s r) ++ tx.postings).length > maxPostings
         · rw [if_pos hlen] at hok; simp at hok
         rw [if_neg hlen] at hok
         cases hfing : fingerprintOf tx with
@@ -908,7 +906,7 @@ theorem putTxn_frame {s : State} {au : MemberId} {r : RealmId} {tx : Transaction
           exact ⟨_, by
             simp only [putTxn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
               Except.pure, ← checkPostings_congr ha hr hb hm, hchk, hval, hvv, if_neg hlegs,
-              hfing, ← hid, ← keptPred_congr ha hm, if_neg hlen] <;> rfl⟩
+              hfing, ← hid, ← keptPred_congr ha hr, if_neg hlen] <;> rfl⟩
         | some f =>
           simp only [hfing] at hok
           by_cases hdup : (s.fingerprints.contains f &&
@@ -924,7 +922,7 @@ theorem putTxn_frame {s : State} {au : MemberId} {r : RealmId} {tx : Transaction
               exact ⟨_, by
                 simp only [putTxn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
                   Except.pure, ← checkPostings_congr ha hr hb hm, hchk, hval, hvv,
-                  if_neg hlegs, hfing, ← hid, ← hfp f rfl, ← keptPred_congr ha hm, if_neg hlen,
+                  if_neg hlegs, hfing, ← hid, ← hfp f rfl, ← keptPred_congr ha hr, if_neg hlen,
                   if_neg hdup, if_pos hnew] <;> rfl⟩
             · rw [if_neg hnew] at hok
               simp only [Except.ok.injEq, Prod.mk.injEq] at hok
@@ -934,7 +932,7 @@ theorem putTxn_frame {s : State} {au : MemberId} {r : RealmId} {tx : Transaction
               exact ⟨_, by
                 simp only [putTxn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
                   Except.pure, ← checkPostings_congr ha hr hb hm, hchk, hval, hvv,
-                  if_neg hlegs, hfing, ← hid, ← hfp f rfl, ← keptPred_congr ha hm, if_neg hlen,
+                  if_neg hlegs, hfing, ← hid, ← hfp f rfl, ← keptPred_congr ha hr, if_neg hlen,
                   if_neg hdup, if_neg hnew] <;> rfl⟩
 
 /-! ## Every rebasable operation is one write -/

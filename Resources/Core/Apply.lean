@@ -619,6 +619,21 @@ def checkOwnLegs (s : State) (author : MemberId) (realm : RealmId) (ps : List Po
       throw s!"you may not post to {a.name}"
 
 /--
+Whether a rewrite in this realm keeps a leg of the entry it replaces.
+
+What a part can see is what it speaks for, and that is every account `visible`
+lets it name: its own, and the ones it was shown. So the legs it keeps are the
+ones on accounts the reader holds and this realm cannot see. An account the
+reader holds and showed this room is not another room's leg to keep beside the
+one the part sends, or it would be counted twice; and a purse is not kept at
+all, because it belongs to the reading being replaced.
+-/
+def keptLeg (s : State) (realm : RealmId) (p : Posting) : Bool :=
+  match s.account? p.account with
+  | some a => !visible s realm a
+  | none => false
+
+/--
 Whether a reading of an entry is a *redaction*: one in which somebody's purse
 stands in for legs its room was not shown.
 
@@ -714,8 +729,7 @@ def putTxn (s : State) (author : MemberId) (realm : RealmId) (t : Transaction)
   -- a purse is not one of them: a purse is how *this* reading of an entry shows
   -- what it could not see, so it belongs to the reading rather than to another
   -- room, and a rewrite replaces it along with everything else this part says.
-  let kept := ((old.map (·.postings)).getD []).filter
-    (fun p => (s.account? p.account).isSome && s.realmOf p.account != some realm)
+  let kept := ((old.map (·.postings)).getD []).filter (keptLeg s realm)
   -- The bound again, on what is about to be written rather than on what the
   -- operation carried. `checkBounds` refuses a *submitted* transaction of more
   -- than `maxPostings` legs; it says nothing about one an intent *computed*, and
