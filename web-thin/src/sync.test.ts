@@ -88,7 +88,13 @@ function session(): RealmSession {
 /** A realm the composing member may write a cost into. */
 function realm(author: string): State {
   const s = emptyState()
-  s.realms.set(REALM, { id: REALM, name: 'the flat', members: [[author, 'admin']], generation: 0 })
+  s.realms.set(REALM, {
+    id: REALM,
+    name: 'the flat',
+    members: [[author, 'admin']],
+    generation: 0,
+    accounts: [],
+  })
   s.accounts.set('acc-budget', account({ id: 'acc-budget', name: 'Budget.Hut', kind: 'equity' }))
   s.accounts.set(
     'acc-me',
@@ -376,6 +382,7 @@ describe('introducing yourself to a realm you were let into', () => {
       name: 'the flat',
       members: [['someone-else', 'admin']],
       generation: 0,
+      accounts: [],
     })
     return s
   }
@@ -1045,7 +1052,7 @@ describe('the member id `self`', () => {
   /** A realm whose members are exactly these, in the order given. */
   function withMembers(members: [string, 'admin' | 'viewer'][]): State {
     const s = emptyState()
-    s.realms.set(REALM, { id: REALM, name: 'the flat', members, generation: 0 })
+    s.realms.set(REALM, { id: REALM, name: 'the flat', members, generation: 0, accounts: [] })
     return s
   }
 

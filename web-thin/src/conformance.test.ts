@@ -71,7 +71,7 @@ const formatVersion = Number(readFileSync(versionPath, 'utf8').trim())
  * file this client cannot read announces itself here rather than as a hundred
  * unrelated byte mismatches below.
  */
-const supportedFormatVersion = 8
+const supportedFormatVersion = 9
 
 /** The key an entity is held under, as `Vectors.changeId` reports it. */
 function changeId(c: ReturnType<typeof step>['changes'][number]): string {
@@ -138,8 +138,8 @@ describe('the conformance vectors', () => {
     expect(formatVersion).toBe(supportedFormatVersion)
   })
 
-  it('ships 223 of them, and none is empty', () => {
-    expect(vectors.length).toBe(223)
+  it('ships 242 of them, and none is empty', () => {
+    expect(vectors.length).toBe(242)
     for (const v of vectors) {
       expect(v.name).not.toBe('')
       expect(v.stateHex).not.toBe('')
@@ -212,8 +212,8 @@ describe('the conformance rejections', () => {
     event: eventCodec as Codec<unknown>,
   }
 
-  it('ships 17 of them, and every one names a decoder this port has', () => {
-    expect(rejects.length).toBe(17)
+  it('ships 18 of them, and every one names a decoder this port has', () => {
+    expect(rejects.length).toBe(18)
     for (const x of rejects) {
       expect(x.name).not.toBe('')
       expect(x.description).not.toBe('')

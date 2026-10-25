@@ -74,6 +74,7 @@ function realm(): State {
       [ANNA, 'viewer'],
     ],
     generation: 0,
+    accounts: [],
   })
   s.members.set(ADMIN, { id: ADMIN, name: 'Me', party: 'p-me' })
   s.members.set(ANNA, { id: ANNA, name: 'Anna', party: 'p-anna' })
@@ -979,6 +980,7 @@ describe('which realm an entry is in', () => {
       name: 'the other one',
       members: [[ADMIN, 'admin']],
       generation: 0,
+      accounts: [],
     })
     return s
   }
@@ -1243,6 +1245,7 @@ describe('an invoice belongs to the realm it was issued in', () => {
       name: 'the other one',
       members: [[ADMIN, 'admin']],
       generation: 0,
+      accounts: [],
     })
     return s
   }
@@ -1324,6 +1327,7 @@ describe('the last three lookups that went by name', () => {
       name: 'the other one',
       members: [[ADMIN, 'admin']],
       generation: 0,
+      accounts: [],
     })
     return s
   }

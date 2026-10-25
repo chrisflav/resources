@@ -64,6 +64,7 @@ export function initState(): State {
     name: 'me',
     members: [[selfMemberId, 'admin']],
     generation: 0,
+    accounts: [],
   })
   s.members.set(selfMemberId, { id: selfMemberId, name: 'me', party: selfPartyId })
   return s
@@ -194,9 +195,83 @@ export function fundingAccounts(s: State): string[] {
     .map((a) => a.id)
 }
 
+/**
+ * The room and the person an id names, if it names a purse at all:
+ * `Resources.purseId?`.
+ *
+ * Whether an id is a purse is a fact about the id and about nothing else — no
+ * realm has to exist, no member and no party. A realm id has no dot in it, so
+ * the prefix ends where the party begins whatever the party is called.
+ */
+export function purseIdOf(id: string): [string, string] | null {
+  if (!id.startsWith('purse.')) return null
+  const rest = id.slice('purse.'.length)
+  const dot = rest.indexOf('.')
+  if (dot < 0) return null
+  const realm = rest.slice(0, dot)
+  if (realm === '') return null
+  return [realm, rest.slice(dot + 1)]
+}
+
+/**
+ * The purse an id names, derived rather than stored. `State.purse?`.
+ *
+ * An asset, owned by the party it stands for, in the room that named it, and
+ * bridged to the member whose party that is when the ledger knows one. Its name
+ * is the party's id rather than the party's name on purpose: a room that has
+ * never been told who somebody is should not be inventing a name for them.
+ */
+export function purseOfId(s: State, id: string): Account | null {
+  const hit = purseIdOf(id)
+  if (hit === null) return null
+  const [realm, party] = hit
+  const bridge = sortedValues(s.members).find((m) => m.party === party)
+  return {
+    id,
+    name: 'Purse.' + party,
+    kind: 'asset',
+    owner: party,
+    commodity: null,
+    iban: null,
+    note: null,
+    closedOn: null,
+    realm,
+    bridgeOf: bridge === undefined ? null : bridge.id,
+    posters: [],
+    mirrorOf: null,
+  }
+}
+
+/**
+ * The account an id names: one this ledger holds, or a purse, which is written
+ * nowhere and read off the id. `State.knows?`.
+ */
+export function knownAccount(s: State, id: string): Account | null {
+  return accountOfId(s, id) ?? purseOfId(s, id)
+}
+
+/** The copy of an account some room here was shown, from the first room that holds one (`State.shownCopy?`). */
+export function shownCopy(s: State, id: string): Account | null {
+  for (const r of sortedValues(s.realms)) {
+    const a = shownTo(r, id)
+    if (a !== null) return a
+  }
+  return null
+}
+
+/**
+ * Everything a reader can say about an id on a leg, rooms included (`State.reads?`).
+ *
+ * A shown copy stays with the room that was shown it and is never one of the
+ * ledger's own accounts, so it is asked last.
+ */
+export function readAccount(s: State, id: string): Account | null {
+  return knownAccount(s, id) ?? shownCopy(s, id)
+}
+
 /** Which realm an account sits in. */
 export function realmOfAccount(s: State, id: string): string | null {
-  const a = accountOfId(s, id)
+  const a = knownAccount(s, id)
   return a ? a.realm : null
 }
 
@@ -237,6 +312,23 @@ export function withoutMember(r: Realm, m: string): Realm {
   return { ...r, members: r.members.filter(([id]) => id !== m) }
 }
 
+/** The record this realm holds for an account it was shown. `Realm.shown?`. */
+export function shownTo(r: Realm, id: string): Account | null {
+  return r.accounts.find((a) => a.id === id) ?? null
+}
+
+/** Shows an account to this realm, replacing what it held for that id, keeping them sorted by id. */
+export function withAccount(r: Realm, a: Account): Realm {
+  const rest = r.accounts.filter((x) => x.id !== a.id)
+  const accounts = mergeSort([...rest, a], (x, y) => compareStrings(x.id, y.id) <= 0)
+  return { ...r, accounts }
+}
+
+/** Stops showing one. What was already read stays read: sight is taken away forwards. */
+export function withoutAccount(r: Realm, id: string): Realm {
+  return { ...r, accounts: r.accounts.filter((x) => x.id !== id) }
+}
+
 /**
  * Whether a member may write a posting of this size into an account.
  *
@@ -273,6 +365,29 @@ export function canPostLeg(s: State, m: string, a: Account, minor: bigint): bool
  */
 export function canPost(s: State, m: string, a: Account): boolean {
   return canPostLeg(s, m, a, 1n)
+}
+
+/**
+ * Whether a member may write this leg in a part of *this* realm. `canPostLegIn`.
+ *
+ * `canPostLeg` asks the realm the account was written in. An account a realm
+ * was *shown* is named in parts of a realm that is not the one it lives in, and
+ * the people who may write there are that realm's — so the room the part speaks
+ * in is the one asked.
+ */
+export function canPostLegIn(
+  s: State,
+  m: string,
+  realm: string,
+  a: Account,
+  minor: bigint,
+): boolean {
+  if (a.bridgeOf === m) return true
+  if (a.posters.includes(m)) return true
+  const r = realmOfId(s, realm)
+  if (r === null) return false
+  if (isAdmin(r, m)) return true
+  return isMember(r, m) && openBudgetAccount(s, a.id) && minor > 0n
 }
 
 /** Whether an open budget is held in the account with this id. */

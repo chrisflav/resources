@@ -358,15 +358,27 @@ def purse? (s : State) (id : AccountId) : Option Account :=
     { id, name := "Purse." ++ party.val, kind := .asset, owner := party, realm
       bridgeOf := ((sortedValues s.members).find? (fun m => m.party == party)).map (·.id) }
 
+/-- The copy of an account some room here was shown, from the first room that holds one. -/
+def shownCopy? (s : State) (id : AccountId) : Option Account :=
+  (sortedValues s.realms).findSome? (·.shown? id)
+
 /--
 The account an id names: everything a reader can say about an id that appears
 on a leg.
 
-Two ways to know one. An account this ledger holds — its own, or the copy a
-room here keeps of one it was shown — and a purse, which is written nowhere
-and read off the id.
+Two ways to know one. An account this ledger holds, and a purse, which is
+written nowhere and read off the id.
 -/
 def knows? (s : State) (id : AccountId) : Option Account := s.account? id <|> s.purse? id
+
+/--
+Everything a reader can say about an id on a leg, rooms included: what `knows?`
+answers, or else the copy a room here was shown. A shown copy is never one of
+the ledger's own accounts — it stays with the room that was shown it — so a
+reader who holds the account itself reads that, and a reader who only ever
+heard of it in a room reads what the room was told.
+-/
+def reads? (s : State) (id : AccountId) : Option Account := s.knows? id <|> s.shownCopy? id
 
 /-- A rule by id. -/
 def rule? (s : State) (id : RuleId) : Option Rule := s.rules[id.val]?

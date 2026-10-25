@@ -323,6 +323,7 @@ const realm: Realm = {
     ['ben', 'viewer'],
   ],
   generation: 3,
+  accounts: [],
 }
 
 const blobState = {
@@ -451,6 +452,9 @@ const ops: [string, Op][] = [
     { tag: 46, kind: 'grant', realm: selfRealmId, member: 'anna', role: 'viewer', bridge: account },
   ],
   ['rotateRealmKey', { tag: 49, kind: 'rotateRealmKey', realm: selfRealmId }],
+  ['showAccount', { tag: 54, kind: 'showAccount', realm: 'realm-1', account }],
+  ['hideAccount', { tag: 55, kind: 'hideAccount', realm: 'realm-1', account: 'a' }],
+  ['showBudget', { tag: 56, kind: 'showBudget', realm: 'realm-1', budget: budgetState }],
   ['snapshot', { tag: 50, kind: 'snapshot', state: sampleState() }],
   ['payClaim', { tag: 51, kind: 'payClaim', claim: 'c-1', payment: 'p-1', date: day }],
 ]
@@ -570,6 +574,7 @@ describe('round trips', () => {
     trip(realmRoleCodec, 'admin')
     trip(memberCodec, member)
     trip(realmCodec, realm)
+    trip(realmCodec, { ...realm, accounts: [account] })
     trip(budgetStateCodec, budgetState)
     trip(invoiceStateCodec, { invoice, sources: ['tx-0001'], realm: selfRealmId })
     trip(blobStateCodec, blobState)
@@ -847,6 +852,22 @@ describe('fixed bytes, copied from Test/Encode.lean', () => {
         '0473656c66' +
         '1a3030303030303030303030303030303030303030303053454c46',
     )
+  })
+
+  it('the record that grew at format-version 9', () => {
+    // Not a literal from `Test/Encode.lean`: a realm's shown accounts are written
+    // last, after the generation, so a reader of the format-version 8 shape stops
+    // exactly where the new one carries on.
+    const bare: Realm = { id: 'r', name: 'n', members: [], generation: 0, accounts: [] }
+    bytesAre(realmCodec, bare, '0172016e0000' + '00')
+    expect(
+      toHex(encode(realmCodec, { ...bare, accounts: [account] })).startsWith('0172016e0000' + '01'),
+    ).toBe(true)
+    expect(
+      toHex(encode(realmCodec, { ...bare, accounts: [account] })).endsWith(
+        toHex(encode(accountCodec, account)),
+      ),
+    ).toBe(true)
   })
 
   it('every record that gained a realm at format-version 5 writes it last', () => {

@@ -54,24 +54,29 @@ import {
   budgetOfId,
   canAdminister,
   canPost,
-  canPostLeg,
+  canPostLegIn,
   cloneState,
   fundingAccounts,
   initState,
   invoiceOfId,
   isMember,
   isMemberOf,
+  readAccount,
   memberOfId,
   partyOfId,
   postingCount,
+  purseIdOf,
   realmOfAccount,
   realmOfId,
   rulesSorted,
+  shownTo,
   sortedPairs,
   sortedValues,
   txnOfId,
   txnsSorted,
+  withAccount,
   withMember,
+  withoutAccount,
   withoutMember,
 } from './state'
 import type {
@@ -154,7 +159,7 @@ export function isApplied(op: Op): boolean {
 /* ------------------------------------------------------------------ */
 
 function accountOf(s: State, id: string): Account {
-  const a = accountOfId(s, id)
+  const a = readAccount(s, id)
   if (a === null) throw new Error(`no such account: ${id}`)
   return a
 }
@@ -292,6 +297,13 @@ export function rightsOf(op: Op): Rights {
     case 'setRole':
     case 'rotateRealmKey':
       return 'admin'
+    // What a realm may see is the realm's own business, so an admin of it
+    // decides. Whether the account was the author's to show is a second
+    // question, asked in `run` by whoever is in a position to answer it.
+    case 'showAccount':
+    case 'hideAccount':
+    case 'showBudget':
+      return 'admin'
     case 'putParty':
       return 'attest'
     // Genesis. Never consulted: `checkRights` refuses a snapshot before it reads
@@ -328,7 +340,10 @@ export function checkRights(s: State, author: string, realm: string, op: Op): vo
     op.kind === 'grant' ||
     op.kind === 'revoke' ||
     op.kind === 'setRole' ||
-    op.kind === 'rotateRealmKey'
+    op.kind === 'rotateRealmKey' ||
+    op.kind === 'showAccount' ||
+    op.kind === 'hideAccount' ||
+    op.kind === 'showBudget'
   ) {
     if (op.realm !== realm) throw new Error('a part can only change the realm it names')
   }
@@ -798,6 +813,21 @@ export function checkBounds(op: Op): void {
     case 'rotateRealmKey':
       boundedName('a realm id', op.realm)
       return
+    case 'showAccount':
+      boundedName('a realm id', op.realm)
+      boundedAccount(op.account)
+      return
+    case 'hideAccount':
+      boundedName('a realm id', op.realm)
+      boundedName('an account id', op.account)
+      return
+    case 'showBudget':
+      boundedName('a realm id', op.realm)
+      boundedName('a budget id', op.budget.budget.id)
+      boundedName('a budget name', op.budget.budget.name)
+      boundedParticipants(op.budget.participants)
+      boundedList("a budget's claims", op.budget.claims)
+      return
     case 'snapshot':
       return
     case 'payClaim':
@@ -850,13 +880,41 @@ function ofThisRealmOpt<T>(
 /* ------------------------------------------------------------------ */
 
 /**
- * Checks that these postings may be written here: the account exists and
- * belongs to this realm, it is open, and the author may post to it.
+ * Whether a part of this realm may speak about this budget.
+ *
+ * The budget is this realm's own, or this realm was shown it — and being shown
+ * a budget means being shown the account that holds it, because a pot whose
+ * costs are legs you cannot read is not a pot you can say anything about.
+ */
+function budgetVisible(s: State, realm: string, bs: BudgetState): boolean {
+  if (bs.realm === realm) return true
+  const r = realmOfId(s, realm)
+  return r !== null && shownTo(r, bs.account) !== null
+}
+
+/**
+ * Whether a part of this realm may name this account at all.
+ *
+ * Two ways, and the second is what a view adds. The account was written in
+ * this realm, or this realm was *shown* it. Nothing else reaches a part: a leg
+ * on an account a realm neither owns nor was shown is refused here, and that
+ * refusal is the whole of what stops a reader being told about money that is
+ * not theirs to see.
+ */
+function visible(s: State, realm: string, a: Account): boolean {
+  if (a.realm === realm) return true
+  const r = realmOfId(s, realm)
+  return r !== null && shownTo(r, a.id) !== null
+}
+
+/**
+ * Checks that these postings may be written here: the account is one this
+ * realm can see, it is open, and the author may post to it here.
  *
  * `allowed` names the accounts the caller has already established a right to,
  * which is how `payClaim` writes the two legs of a claim between purses neither
  * of which is the author's alone. It never excuses the other two checks: an
- * account named there still has to exist, be open, and be in this realm.
+ * account named there still has to exist, be open, and be visible here.
  */
 function checkPostings(
   s: State,
@@ -867,9 +925,9 @@ function checkPostings(
 ): void {
   for (const p of ps) {
     const a = accountOf(s, p.account)
-    if (a.realm !== realm) throw new Error(`${a.name} is not in this realm`)
+    if (!visible(s, realm, a)) throw new Error(`${a.name} is not in this realm`)
     if (a.closedOn !== null) throw new Error(`${a.name} is closed; it cannot take new postings`)
-    if (!allowed.includes(p.account) && !canPostLeg(s, author, a, p.amount.minor)) {
+    if (!allowed.includes(p.account) && !canPostLegIn(s, author, realm, a, p.amount.minor)) {
       throw new Error(`you may not post to ${a.name}`)
     }
   }
@@ -893,11 +951,34 @@ function checkOwnLegs(
 ): void {
   for (const p of ps) {
     const a = accountOf(s, p.account)
-    if (a.realm !== realm) throw new Error(`${a.name} is not in this realm`)
-    if (!canPostLeg(s, author, a, p.amount.minor)) {
+    if (!visible(s, realm, a)) throw new Error(`${a.name} is not in this realm`)
+    if (!canPostLegIn(s, author, realm, a, p.amount.minor)) {
       throw new Error(`you may not post to ${a.name}`)
     }
   }
+}
+
+/**
+ * Whether a reading of an entry is a *redaction*: one in which somebody's purse
+ * stands in for legs its room was not shown — read off the legs, because that
+ * is where it shows.
+ */
+function isRedaction(realm: string, t: Transaction): boolean {
+  return t.postings.some((p) => purseIdOf(p.account)?.[0] === realm)
+}
+
+/**
+ * Whether a reading already held supersedes the one arriving.
+ *
+ * One entry, two readings: the full one, and a room's, in which a purse stands
+ * for what that room may not see. They are not two entries to be merged —
+ * merging them would count the shared leg twice. So the fuller one wins,
+ * whichever arrives first: a redaction is taken only when nothing is there or
+ * when what is there is a redaction too, and a reading with no purse in it
+ * replaces whatever was.
+ */
+function supersedes(realm: string, old: Transaction, t: Transaction): boolean {
+  return isRedaction(realm, t) && !old.postings.some((p) => purseIdOf(p.account) !== null)
 }
 
 /**
@@ -913,6 +994,11 @@ function checkOwnLegs(
 function putGuard(s: State, author: string, realm: string, t: Transaction): void {
   const old = txnOfId(s, t.id)
   if (old === null) return
+  // A redaction of an entry this reader already has in fuller form says
+  // nothing they do not know, and taking it would lose what they can see.
+  if (supersedes(realm, old, t)) {
+    throw new Error(`${t.id} is already here in fuller form than this reading of it`)
+  }
   // A claim is changed by a claim verb. `resolveClaim` and `voidClaim` both ask
   // who the claim is owed to; plain `putTransaction` asked nothing about what it
   // was replacing, so an author who could post both legs of a stored claim could
@@ -1026,8 +1112,13 @@ function putTxn(
     throw new Error('a claim is exactly two legs')
   }
   const old = txnOfId(s, t.id)
-  // Other realms' legs are none of this part's business, so they stay.
-  const kept = (old?.postings ?? []).filter((p) => realmOfAccount(s, p.account) !== realm)
+  // Other realms' legs are none of this part's business, so they stay. A leg on
+  // a purse is not one of them: a purse is how *this* reading of an entry shows
+  // what it could not see, so it belongs to the reading rather than to another
+  // room, and a rewrite replaces it along with everything else this part says.
+  const kept = (old?.postings ?? []).filter(
+    (p) => accountOfId(s, p.account) !== null && realmOfAccount(s, p.account) !== realm,
+  )
   // The bound again, on what is about to be written rather than on what the
   // operation carried. `checkBounds` refuses a *submitted* transaction of more
   // than `maxPostings` legs; it says nothing about one an intent *computed*, and
@@ -1326,6 +1417,9 @@ function run(s: State, author: string, realm: string, op: Op): [State, Change[]]
         throw new Error('a realm is created with its author as its only admin')
       }
       if (op.realm.generation !== 0) throw new Error('a new realm starts at generation 0')
+      // Nor is what it sees: sight is given by `showAccount`, which asks whether
+      // the account was the author's to show.
+      if (op.realm.accounts.length !== 0) throw new Error('a new realm has been shown nothing')
       const st = cloneState(s)
       st.realms.set(op.realm.id, op.realm)
       return [st, [{ tag: 0, kind: 'realm', realm: op.realm }]]
@@ -1414,7 +1508,11 @@ function run(s: State, author: string, realm: string, op: Op): [State, Change[]]
     }
 
     case 'setAccountRights': {
-      const a = accountOf(s, op.id)
+      // The account itself, not a purse: a purse is read off its id and belongs
+      // to the room that named it, so there is nothing here to hand over or to
+      // open to anybody.
+      const a = accountOfId(s, op.id)
+      if (a === null) throw new Error(`no such account: ${op.id}`)
       if (a.realm !== realm) throw new Error(`${a.name} is not in this realm`)
       if (!canAdminister(s, author, a.realm)) {
         throw new Error(`only an admin of that realm may say who posts to ${a.name}`)
@@ -1426,7 +1524,8 @@ function run(s: State, author: string, realm: string, op: Op): [State, Change[]]
     }
 
     case 'setAccountOwner': {
-      const a = accountOf(s, op.id)
+      const a = accountOfId(s, op.id)
+      if (a === null) throw new Error(`no such account: ${op.id}`)
       if (a.realm !== realm) throw new Error(`${a.name} is not in this realm`)
       if (!canAdminister(s, author, a.realm)) {
         throw new Error(`only an admin of that realm may hand ${a.name} to somebody else`)
@@ -2043,7 +2142,9 @@ function run(s: State, author: string, realm: string, op: Op): [State, Change[]]
 
     case 'claimCost': {
       const bs = budgetOf(s, op.budget)
-      ofThisRealm('that budget', realm, bs.realm)
+      if (!budgetVisible(s, realm, bs)) {
+        throw new Error(`${shortName(bs.budget)} is not in this realm`)
+      }
       // Membership rather than `checkBudget`: taking a cost is what everybody in
       // the realm is there to do, and it is the one thing about a budget that is
       // not an admin's.
@@ -2075,7 +2176,9 @@ function run(s: State, author: string, realm: string, op: Op): [State, Change[]]
 
     case 'releaseCost': {
       const bs = budgetOf(s, op.budget)
-      ofThisRealm('that budget', realm, bs.realm)
+      if (!budgetVisible(s, realm, bs)) {
+        throw new Error(`${shortName(bs.budget)} is not in this realm`)
+      }
       if (!isMemberOf(s, author, realm)) {
         throw new Error('only somebody in that realm may give back a cost of its budget')
       }
@@ -2623,6 +2726,85 @@ function run(s: State, author: string, realm: string, op: Op): [State, Change[]]
       const st = cloneState(s)
       st.realms.set(op.realm, rotated)
       return [st, [{ tag: 0, kind: 'realm', realm: rotated }]]
+    }
+
+    case 'showAccount': {
+      // What a realm may see is settled by its own admin, which `checkRights`
+      // has already established. Whether the account was this author's to show
+      // is a question only a reader who can see where the account lives can
+      // ask: a reader who knows the account checks that the author may
+      // administer the realm it was written in, and a reader who does not takes
+      // the record as the room's account of itself.
+      const r = realmOfId(s, op.realm)
+      if (r === null) throw new Error(`no such realm: ${op.realm}`)
+      // A record claiming the room's own realm would be a room writing itself
+      // an account, which `putAccount` is for.
+      if (op.account.realm === op.realm) {
+        throw new Error('an account shown to a realm is one that lives somewhere else')
+      }
+      if (purseIdOf(op.account.id) !== null) {
+        throw new Error("a purse is a room's own reading of somebody's money, not a thing to show")
+      }
+      const existing = accountOfId(s, op.account.id)
+      if (existing !== null) {
+        if (!canAdminister(s, author, existing.realm)) {
+          throw new Error(`${existing.name} is not yours to show`)
+        }
+        const shown = withAccount(r, existing)
+        const st = cloneState(s)
+        st.realms.set(op.realm, shown)
+        return [st, [{ tag: 0, kind: 'realm', realm: shown }]]
+      }
+      // The room learns what the account is, and it is kept with the room and
+      // nowhere else: `readAccount` finds it there, while the ledger's own table
+      // goes on holding only the ledger's own accounts.
+      const shown = withAccount(r, op.account)
+      const st = cloneState(s)
+      st.realms.set(op.realm, shown)
+      return [st, [{ tag: 0, kind: 'realm', realm: shown }]]
+    }
+
+    case 'hideAccount': {
+      const r = realmOfId(s, op.realm)
+      if (r === null) throw new Error(`no such realm: ${op.realm}`)
+      if (shownTo(r, op.account) === null) {
+        throw new Error(`${op.account} was never shown to this realm`)
+      }
+      const hidden = withoutAccount(r, op.account)
+      const st = cloneState(s)
+      st.realms.set(op.realm, hidden)
+      return [st, [{ tag: 0, kind: 'realm', realm: hidden }]]
+    }
+
+    case 'showBudget': {
+      const r = realmOfId(s, op.realm)
+      if (r === null) throw new Error(`no such realm: ${op.realm}`)
+      if (op.budget.realm === op.realm) {
+        throw new Error('a budget shown to a realm is one that lives somewhere else')
+      }
+      // The pot has to be readable here, or its costs are legs this room cannot
+      // see and everything it could say about them would be about nothing.
+      if (shownTo(r, op.budget.account) === null) {
+        throw new Error(`show this realm ${shortName(op.budget.budget)}'s account first`)
+      }
+      const existing = budgetOfId(s, op.budget.budget.id)
+      if (existing !== null) {
+        // A reader who holds the budget asks whether the author administers the
+        // realm it is kept in, and keeps the record it has: what the author sent
+        // is never written over it.
+        if (existing.realm === op.realm) {
+          throw new Error('a budget shown to a realm is one that lives somewhere else')
+        }
+        if (!canAdminister(s, author, existing.realm)) {
+          throw new Error(`${shortName(existing.budget)} is not yours to show`)
+        }
+        return [s, []]
+      }
+      // The budget itself, under its own id: the room reads the one that exists
+      // rather than opening a second of the same name.
+      const st = cloneState(s)
+      st.budgets.set(op.budget.budget.id, op.budget)
+      return [st, [{ tag: 16, kind: 'budget', budget: op.budget }]]
     }
 
     /* ---------------- genesis ---------------- */

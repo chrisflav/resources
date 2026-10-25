@@ -660,6 +660,59 @@ private def cabinAbroad : Except String State :=
   , .putTransaction (txn "t-flat2" [cents "acc-flat-bank" (-3000), cents "acc-flat-food" 3000]
       "and more of it") ]
 
+/-! ### Fixtures for views
+
+A room is shown an account it does not own, and a budget kept somewhere else;
+what reaches it about a cost is a reading in which a purse stands for the money
+it came out of.
+-/
+
+/-- The purse the second realm reads your money as: written nowhere, read off the id. -/
+private def flatPurse : String := "purse.realm-flat." ++ Party.selfId.val
+
+/-- The record of your food account, as it is shown to the second realm. -/
+private def foodShown : Account := acc "acc-food" "Expenses.Food" .expense
+
+/-- The second realm, shown your food account. -/
+private def flatShown : Except String State :=
+  afterIn ⟨"realm-flat"⟩ realmTwo [.showAccount ⟨"realm-flat"⟩ foodShown]
+
+/-- The same, after the room wrote its reading of a cost: a purse for the money. -/
+private def flatRedacted : Except String State := afterIn ⟨"realm-flat"⟩ flatShown
+  [.putTransaction (txn "t-seen" [cents flatPurse (-500), cents "acc-food" 500])]
+
+/-- The same cost, written in full in your own realm before the room's reading arrives. -/
+private def flatFull : Except String State := after flatShown
+  [.putTransaction (txn "t-seen" [cents "acc-bank" (-500), cents "acc-food" 500])]
+
+/-- The funded budget, and a second realm shown the account it is held in. -/
+private def potShown : Except String State :=
+  afterIn ⟨"realm-flat"⟩ (after budgetFunded
+    [.createRealm { id := ⟨"realm-flat"⟩, name := "flat"
+                    members := [(Member.selfId, .admin)], generation := 0 }])
+  [.showAccount ⟨"realm-flat"⟩ (acc "acc-hut" "Hut" .equity)]
+
+/-- The budget as the ledger holds it: what showing it to the room carries. -/
+private def hutState : BudgetState :=
+  ((stateOf budgetFunded).budget? ⟨"b-hut"⟩).getD default
+
+/-- The room, shown the budget as well. -/
+private def budgetShown : Except String State :=
+  afterIn ⟨"realm-flat"⟩ potShown [.showBudget ⟨"realm-flat"⟩ hutState]
+
+/-- The account a room was told about that this reader holds nowhere else. -/
+private def farShown : Account :=
+  { acc "acc-far" "Assets.Far" .asset with realm := ⟨"realm-far"⟩ }
+
+/-- The second realm, shown an account the reader has never heard of otherwise. -/
+private def farSeen : Except String State :=
+  afterIn ⟨"realm-flat"⟩ realmTwo [.showAccount ⟨"realm-flat"⟩ farShown]
+
+/-- The room that was shown the budget's account, with Mara let in as its admin. -/
+private def potShownToMara : Except String State := afterIn ⟨"realm-flat"⟩ potShown
+  [.grant ⟨"realm-flat"⟩ ⟨"mara"⟩ .admin
+    (acc "acc-mara-flat" "Assets.Purse.Mara" .asset ⟨"party-mara"⟩)]
+
 /-- Every fixture, by name: what `setupErrors` reads. -/
 private def fixtures : List (String × Except String State) :=
   [ ("base", base), ("spent", spent), ("tiny", tiny), ("twoTxns", twoTxns), ("merged", merged)
@@ -682,7 +735,9 @@ private def fixtures : List (String × Except String State) :=
   , ("maraKnown", maraKnown), ("flatNameTaken", flatNameTaken)
   , ("potSquatted", potSquatted), ("potReady", potReady), ("bridgeShare", bridgeShare)
   , ("paidIn", paidIn), ("flatInvoice", flatInvoice), ("flatPayer", flatPayer)
-  , ("cabinAbroad", cabinAbroad) ]
+  , ("cabinAbroad", cabinAbroad), ("flatShown", flatShown), ("flatRedacted", flatRedacted)
+  , ("flatFull", flatFull), ("potShown", potShown), ("budgetShown", budgetShown)
+  , ("farSeen", farSeen), ("potShownToMara", potShownToMara) ]
 
 /-- The fixtures that did not apply, and what they were refused with. -/
 def setupErrors : List String :=
@@ -701,6 +756,11 @@ private def structureScenarios : List Scenario :=
   [ one "create-realm" "Records a second realm, with you as its admin." base
       (.createRealm { id := ⟨"realm-flat"⟩, name := "flat"
                       members := [(Member.selfId, .admin)], generation := 0 })
+  , refuses "refuses-a-realm-created-already-shown-an-account"
+      "What a realm sees is given by showing it, not chosen when it is created." base
+      (.createRealm { id := ⟨"realm-flat"⟩, name := "flat"
+                      members := [(Member.selfId, .admin)], generation := 0
+                      accounts := [{ foodShown with realm := ⟨"realm-x"⟩ }] })
   , one "put-account" "Adds an account, which lands in the realm the part names." base
       (.putAccount (acc "acc-new" "Expenses.Books" .expense))
   , one "put-account-keeps-the-owner"
@@ -1461,11 +1521,84 @@ private def realmScenarios : List Scenario :=
       spent (.splitTransaction ⟨"t-dinner"⟩
         (List.replicate 200 (⟨"acc-anna"⟩ : AccountId)) true) ]
 
+/-- Realms as views: what a room is shown, and what it may then write. -/
+private def viewScenarios : List Scenario :=
+  [ inRealm "show-an-account"
+      "Shows a room an account of yours. Nothing moves: the account stays written in your \
+       realm, and the room keeps its copy." ⟨"realm-flat"⟩ realmTwo
+      (.showAccount ⟨"realm-flat"⟩ foodShown)
+  , inRealm "show-an-account-nobody-here-has-heard-of"
+      "A reader that does not know the account takes the record as the room's account of \
+       itself, and keeps it with the room and nowhere else: the ledger's own accounts stay \
+       the ledger's own." ⟨"realm-flat"⟩ realmTwo (.showAccount ⟨"realm-flat"⟩ farShown)
+  , inRealm "post-a-leg-on-an-account-known-only-from-the-room"
+      "A leg on an account the reader knows only from what the room was told is read off \
+       the room's copy, and taken." ⟨"realm-flat"⟩ farSeen
+      (.putTransaction (txn "t-far" [cents flatPurse (-500), cents "acc-far" 500]))
+  , inRealm "refuses-hiding-an-account-never-shown"
+      "Hiding an account the room was never shown says nothing, and is refused rather than \
+       reported as a change to the room." ⟨"realm-flat"⟩ realmTwo
+      (.hideAccount ⟨"realm-flat"⟩ ⟨"acc-food"⟩) true
+  , inRealm "hide-an-account" "Stops showing one; what was read stays read."
+      ⟨"realm-flat"⟩ flatShown (.hideAccount ⟨"realm-flat"⟩ ⟨"acc-food"⟩)
+  , inRealm "show-a-budget"
+      "Shows a room a budget kept somewhere else, under its own id, once the room can read \
+       its account." ⟨"realm-flat"⟩ potShown (.showBudget ⟨"realm-flat"⟩ hutState)
+  , inRealm "claim-a-cost-of-a-shown-budget"
+      "Somebody in the room may take a cost of a budget it was shown." ⟨"realm-flat"⟩
+      budgetShown (.claimCost ⟨"b-hut"⟩ ⟨"t-hut1"⟩)
+  , inRealm "post-a-leg-on-a-shown-account-and-a-purse"
+      "A leg on an account the room was shown is taken, and a purse of the room needs no \
+       opening: it is read off its own id." ⟨"realm-flat"⟩ flatShown
+      (.putTransaction (txn "t-seen" [cents flatPurse (-500), cents "acc-food" 500]))
+  , one "a-fuller-reading-replaces-a-redaction"
+      "A reading with no purse in it replaces the room's, and the purse leg goes with it \
+       rather than being kept as another realm's." flatRedacted
+      (.putTransaction (txn "t-seen" [cents "acc-bank" (-500), cents "acc-food" 500]))
+  , inRealm "refuses-a-redaction-over-a-fuller-reading"
+      "A redaction of an entry already held in fuller form says nothing new, and taking it \
+       would lose what the reader can see." ⟨"realm-flat"⟩ flatFull
+      (.putTransaction (txn "t-seen" [cents flatPurse (-500), cents "acc-food" 500])) true
+  , inRealm "refuses-a-leg-on-an-account-nobody-showed"
+      "A room may not name an account it neither owns nor was shown." ⟨"realm-flat"⟩ realmTwo
+      (.putTransaction (txn "t-seen" [cents flatPurse (-500), cents "acc-food" 500])) true
+  , inRealm "refuses-showing-a-realm-its-own-account"
+      "An account shown to a realm is one that lives somewhere else." ⟨"realm-flat"⟩ realmTwo
+      (.showAccount ⟨"realm-flat"⟩ { acc "acc-there" "There" .asset with realm := ⟨"realm-flat"⟩ })
+      true
+  , inRealm "refuses-showing-a-purse"
+      "A purse is a room's own reading of somebody's money, not a thing to show."
+      ⟨"realm-flat"⟩ realmTwo
+      (.showAccount ⟨"realm-flat"⟩ (acc ("purse.realm-x." ++ Party.selfId.val) "Purse" .asset))
+      true
+  , refuses "refuses-showing-from-another-realms-part"
+      "What a realm may see is settled in a part of that realm." realmTwo
+      (.showAccount ⟨"realm-flat"⟩ foodShown)
+  , inRealm "refuses-a-budget-whose-account-was-not-shown"
+      "A budget's costs are legs on its account, so the room is shown that first."
+      ⟨"realm-flat"⟩ (after budgetFunded
+        [.createRealm { id := ⟨"realm-flat"⟩, name := "flat"
+                        members := [(Member.selfId, .admin)], generation := 0 }])
+      (.showBudget ⟨"realm-flat"⟩ hutState) true
+  , inRealm "refuses-showing-a-realm-its-own-budget"
+      "A budget shown to a realm is one that lives somewhere else." ⟨"realm-flat"⟩ potShown
+      (.showBudget ⟨"realm-flat"⟩ { hutState with realm := ⟨"realm-flat"⟩ }) true
+  , asMemberIn "refuses-showing-a-budget-that-is-not-yours"
+      "A reader who holds the budget asks whether the author administers the realm it is \
+       kept in. An admin of the room alone may not show it, or every admin of every room \
+       could rewrite any budget by naming its id." ⟨"mara"⟩ ⟨"realm-flat"⟩ potShownToMara
+      (.showBudget ⟨"realm-flat"⟩ { hutState with participants := [] }) true
+  , inRealm "showing-a-budget-the-reader-has-keeps-its-record"
+      "The author administers the budget's realm, so the show is taken; but the reader \
+       keeps the record it has rather than the one the show carried, and nothing changes."
+      ⟨"realm-flat"⟩ potShown (.showBudget ⟨"realm-flat"⟩ { hutState with participants := [] }) ]
+
 /-- Every scenario, in the order the file writes them. -/
 def scenarios : List Scenario :=
   structureScenarios ++ transactionScenarios ++ claimScenarios ++ budgetScenarios ++
     invoiceScenarios ++ receiptScenarios ++ refusalScenarios ++
-    perOpRefusalScenarios ++ rightsScenarios ++ realmScenarios ++ boundaryScenarios
+    perOpRefusalScenarios ++ rightsScenarios ++ realmScenarios ++ viewScenarios ++
+    boundaryScenarios
 
 /-! ## Running them -/
 
@@ -1554,6 +1687,17 @@ private def stateWithBadExponent : State :=
             [ { account := ⟨"acc-bank"⟩, amount := ⟨tooManyPlaces, -100⟩ }
             , { account := ⟨"acc-food"⟩, amount := ⟨tooManyPlaces, 100⟩ } ] } }
 
+/--
+A state whose realm was shown an account closed on a day this format does not
+carry: a shown account is a value the state holds like any other.
+-/
+private def stateWithBadShownAccount : State :=
+  { rejectState with
+      realms := rejectState.realms.insert Realm.selfId.val
+        { (rejectState.realm? Realm.selfId).getD default with
+            accounts := [{ acc "acc-far" "Assets.Far" .asset with
+                            realm := ⟨"realm-far"⟩, closedOn := some dayImpossible }] } }
+
 /-- An event whose one part carries a snapshot of a state no reader may believe. -/
 private def eventWithBadState : Event :=
   { ev "bad-snapshot" [] with parts := [{ realm := Realm.selfId, op := .snapshot stateWithBadYear }] }
@@ -1616,6 +1760,10 @@ def rejects : List Reject :=
       hex := hexOf stateWithBadAmount
       description := "A count of minor units that does not fit the signed 64-bit column a \
                       port stores it in." }
+  , { name := "state-with-a-shown-account-out-of-range", type := "state"
+      hex := hexOf stateWithBadShownAccount
+      description := "The accounts a realm was shown are part of the state, and bounded \
+                      like the ledger's own." }
   , { name := "event-carrying-a-snapshot-of-such-a-state", type := "event"
       hex := hexOf eventWithBadState
       description := "The bound travels with the value: an event carrying a state is refused \

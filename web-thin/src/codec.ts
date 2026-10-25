@@ -522,8 +522,12 @@ export const accountCodec: Codec<Account> = {
       mirrorOf: r.option((r2) => r2.str()),
     }
   },
-  wf: (a) =>
-    dateOptInRange(a.closedOn) && (a.commodity === null || commodityInRange(a.commodity)),
+  wf: accountInRange,
+}
+
+/** `Wellformed Account`: its closing date and its commodity. */
+export function accountInRange(a: Account): boolean {
+  return dateOptInRange(a.closedOn) && (a.commodity === null || commodityInRange(a.commodity))
 }
 
 export const partyCodec: Codec<Party> = {
@@ -1134,6 +1138,8 @@ export const realmCodec: Codec<Realm> = {
       realmRoleCodec.write(w2, role)
     })
     w.nat(x.generation)
+    // Last, after the generation: the field format-version 9 added.
+    w.list(x.accounts, (w2, a) => accountCodec.write(w2, a))
   },
   read(r) {
     return {
@@ -1141,8 +1147,15 @@ export const realmCodec: Codec<Realm> = {
       name: r.str(),
       members: r.list((r2): [string, RealmRole] => [r2.str(), realmRoleCodec.read(r2)]),
       generation: r.nat(),
+      accounts: r.list((r2) => accountCodec.read(r2)),
     }
   },
+  wf: realmInRange,
+}
+
+/** `Wellformed Realm`: the accounts it was shown are bounded like any other. */
+export function realmInRange(x: Realm): boolean {
+  return x.accounts.every(accountInRange)
 }
 
 export const costClaimCodec: Codec<CostClaim> = {
@@ -1358,10 +1371,8 @@ export function stateInRange(s: State): boolean {
     return true
   }
   return (
-    every(
-      s.accounts,
-      (a) => dateOptInRange(a.closedOn) && (a.commodity === null || commodityInRange(a.commodity)),
-    ) &&
+    every(s.realms, realmInRange) &&
+    every(s.accounts, accountInRange) &&
     every(s.trips, (t) => dateInRange(t.starts) && dateInRange(t.ends)) &&
     every(s.rules, (x) => filterInRange(x.filter)) &&
     every(
@@ -1498,6 +1509,15 @@ export const opCodec: Codec<Op> = {
         return w.str(op.budget)
       case 'deleteBudget':
         return w.str(op.budget)
+      case 'showAccount':
+        w.str(op.realm)
+        return accountCodec.write(w, op.account)
+      case 'hideAccount':
+        w.str(op.realm)
+        return w.str(op.account)
+      case 'showBudget':
+        w.str(op.realm)
+        return budgetStateCodec.write(w, op.budget)
       case 'claimCost':
         w.str(op.budget)
         return w.str(op.txn)
@@ -1700,6 +1720,12 @@ export const opCodec: Codec<Op> = {
         return { tag: 31, kind: 'reopenBudget', budget: r.str() }
       case 32:
         return { tag: 32, kind: 'deleteBudget', budget: r.str() }
+      case 54:
+        return { tag: 54, kind: 'showAccount', realm: r.str(), account: accountCodec.read(r) }
+      case 55:
+        return { tag: 55, kind: 'hideAccount', realm: r.str(), account: r.str() }
+      case 56:
+        return { tag: 56, kind: 'showBudget', realm: r.str(), budget: budgetStateCodec.read(r) }
       case 52:
         return { tag: 52, kind: 'claimCost', budget: r.str(), txn: r.str() }
       case 53:
@@ -1949,11 +1975,10 @@ export const changeCodec: Codec<Change> = {
   },
   wf: (c) => {
     switch (c.kind) {
+      case 'realm':
+        return realmInRange(c.realm)
       case 'account':
-        return (
-          dateOptInRange(c.account.closedOn) &&
-          (c.account.commodity === null || commodityInRange(c.account.commodity))
-        )
+        return accountInRange(c.account)
       case 'trip':
         return dateInRange(c.trip.starts) && dateInRange(c.trip.ends)
       case 'rule':

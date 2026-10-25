@@ -220,9 +220,12 @@ Every transaction the state holds was written by `putTxn`, and `putTxn` writes
 only what `Transaction.validate` accepted. These are the lemmas that say so.
 -/
 
-/-- Reading an account succeeds only for one the state has, or derives. -/
-theorem accountOf_ok {s : State} {id : AccountId} {a : Account} (h : accountOf s id = .ok a) :
-    s.knows? id = some a := by
+/--
+Reading an account succeeds only for one the state has, or derives, or a room
+here was shown.
+-/
+theorem accountOf_reads {s : State} {id : AccountId} {a : Account}
+    (h : accountOf s id = .ok a) : s.reads? id = some a := by
   unfold accountOf at h
   split at h
   · rename_i x heq; simp only [Except.ok.injEq] at h; exact h ▸ heq
@@ -248,7 +251,7 @@ theorem validate_val {t : Transaction} {v : { u : Transaction // u.Balanced }}
 private theorem checkPostings_cons {s : State} {author : MemberId} {realm : RealmId}
     {allowed : List AccountId} {q : Posting} {qs : List Posting} {u : Unit}
     (h : checkPostings s author realm (q :: qs) allowed = .ok u) :
-    (∃ a, s.knows? q.account = some a ∧ visible s realm a = true) ∧
+    (∃ a, s.reads? q.account = some a ∧ visible s realm a = true) ∧
       checkPostings s author realm qs allowed = .ok () := by
   simp only [checkPostings, List.forIn_cons, bind, Except.bind, throw, throwThe,
     MonadExceptOf.throw, pure, Except.pure] at h ⊢
@@ -256,7 +259,7 @@ private theorem checkPostings_cons {s : State} {author : MemberId} {realm : Real
   | error e => rw [hacc] at h; simp at h
   | ok acc =>
     simp only [hacc] at h
-    have hacc' := accountOf_ok hacc
+    have hacc' := accountOf_reads hacc
     by_cases h1 : (!visible s realm acc) = true
     · rw [if_pos h1] at h; simp at h
     · rw [if_neg h1] at h
@@ -273,82 +276,24 @@ private theorem checkPostings_cons {s : State} {author : MemberId} {realm : Real
 
 /--
 A part's postings are checked one by one, so every leg it writes lands in an
-account the state can answer for, and one the part's realm may see.
+account the state can read — one it holds or derives, or the copy a room here
+was shown — and one the part's realm may see.
 
 Visibility rather than ownership is the whole of what a view changed here: a
 part may name its realm's own accounts, the ones that realm was shown, and its
 own purses. For a ledger with one room those are the same accounts, which is
 why nothing below had to weaken.
 -/
-theorem account_of_checkPostings {s : State} {author : MemberId} {realm : RealmId}
+theorem reads_of_checkPostings {s : State} {author : MemberId} {realm : RealmId}
     {allowed : List AccountId} :
     ∀ {ps : List Posting} {u : Unit}, checkPostings s author realm ps allowed = .ok u →
-      ∀ p ∈ ps, ∃ a, s.knows? p.account = some a ∧ visible s realm a = true
+      ∀ p ∈ ps, ∃ a, s.reads? p.account = some a ∧ visible s realm a = true
   | [], _, _, p, hp => by cases hp
   | q :: qs, u, h, p, hp => by
     obtain ⟨hq, hrest⟩ := checkPostings_cons h
     rcases List.mem_cons.mp hp with rfl | hp'
     · exact hq
-    · exact account_of_checkPostings hrest p hp'
-
-/-! ## The invariant
-
-`Inv` is what the ledger keeps. The first two clauses are about transactions:
-each one balances, and each is filed under its own id — which is what makes
-"the transaction with this id" a question the state can answer. The third says
-no transaction points at an account that is gone, and the fourth pins the
-accounts to one realm, which is what phase 1 has and what makes the legs a part
-keeps from other realms empty.
-
-The fifth is about claims. A pending transaction is a promise that somebody will
-move money from one account to another, and `Pendings.amount` reads what it asks
-for off its one positive leg: a third leg would make all three of "who owes",
-"who is owed" and "how much" ambiguous. `putTxn` refuses one, so this is a clause
-`Inv` carries rather than a property the design is still missing.
--/
-
-/-- What every state a domestic log replays to satisfies. -/
-structure Inv (r : RealmId) (s : State) : Prop where
-  /-- Every stored transaction balances. -/
-  balanced : ∀ (k : String) (t : Transaction), s.txns[k]? = some t → t.Balanced
-  /-- Every stored transaction is filed under its own id. -/
-  keyed : ∀ (k : String) (t : Transaction), s.txns[k]? = some t → t.id.val = k
-  /--
-  Every posting of every stored transaction names an account this state can
-  answer for: one it holds, or a purse it reads off the id. Both are accounts
-  a reader can render and fold; only one of them is written down.
-  -/
-  grounded : ∀ (k : String) (t : Transaction), s.txns[k]? = some t →
-    ∀ p ∈ t.postings, (s.knows? p.account).isSome
-  /-- Every account the state knows sits in realm `r`. -/
-  oneRealm : ∀ (k : String) (a : Account), s.accounts[k]? = some a → a.realm = r
-  /-- Every stored claim — every pending transaction — has exactly two legs. -/
-  twoLegs : ∀ (k : String) (t : Transaction), s.txns[k]? = some t → t.state = .pending →
-    t.postings.length = 2
-
-/-- The ledger starts with no transactions and no accounts, so it starts invariant. -/
-theorem inv_init : Inv Realm.selfId State.init := by
-  constructor <;> intro k t h <;> simp [State.init] at h
-
-/--
-Whether a state can answer for an id depends on the accounts it holds and on
-the id, and on nothing else: a purse is read off the id.
--/
-theorem knows?_isSome_iff {s : State} {id : AccountId} :
-    (s.knows? id).isSome = ((s.account? id).isSome || (purseId? id).isSome) := by
-  simp only [State.knows?, State.purse?]
-  cases s.account? id <;> simp [Option.isSome_map]
-
-/-- So two states holding the same accounts answer for the same ids. -/
-theorem knows?_isSome_congr {s s' : State} {id : AccountId}
-    (h : (s'.account? id).isSome = (s.account? id).isSome) :
-    (s'.knows? id).isSome = (s.knows? id).isSome := by
-  rw [knows?_isSome_iff, knows?_isSome_iff, h]
-
-/-- An account the state holds is one it can answer for. -/
-theorem knows?_isSome_of_account? {s : State} {id : AccountId}
-    (h : (s.account? id).isSome) : (s.knows? id).isSome := by
-  rw [knows?_isSome_iff, h]; rfl
+    · exact reads_of_checkPostings hrest p hp'
 
 /-- Reading back what was just inserted: either the new value, or what was there before. -/
 theorem getElem?_insert_cases {α : Type} {m : Std.HashMap String α} {k k' : String} {v w : α}
@@ -371,6 +316,121 @@ theorem getElem?_erase_cases {α : Type} {m : Std.HashMap String α} {k k' : Str
   · simp at h
   · rename_i hk; simp only [beq_iff_eq] at hk; exact ⟨fun hc => hk (by rw [hc]), h⟩
 
+/-! ## The invariant
+
+`Inv` is what the ledger keeps. The first two clauses are about transactions:
+each one balances, and each is filed under its own id — which is what makes
+"the transaction with this id" a question the state can answer. The third says
+no transaction points at an account that is gone, and the fourth pins the
+accounts to one realm, which is what phase 1 has and what makes the legs a part
+keeps from other realms empty.
+
+The fifth is about claims. A pending transaction is a promise that somebody will
+move money from one account to another, and `Pendings.amount` reads what it asks
+for off its one positive leg: a third leg would make all three of "who owes",
+"who is owed" and "how much" ambiguous. `putTxn` refuses one, so this is a clause
+`Inv` carries rather than a property the design is still missing.
+
+The sixth says no room has been shown anything. A shown copy is kept with the
+room and nowhere else, so a leg on one is grounded in the room rather than in
+the ledger's own accounts; under this clause the two readings agree, and what a
+part may name is what `knows?` answers.
+-/
+
+/-- What every state a domestic log replays to satisfies. -/
+structure Inv (r : RealmId) (s : State) : Prop where
+  /-- Every stored transaction balances. -/
+  balanced : ∀ (k : String) (t : Transaction), s.txns[k]? = some t → t.Balanced
+  /-- Every stored transaction is filed under its own id. -/
+  keyed : ∀ (k : String) (t : Transaction), s.txns[k]? = some t → t.id.val = k
+  /--
+  Every posting of every stored transaction names an account this state can
+  answer for: one it holds, or a purse it reads off the id. Both are accounts
+  a reader can render and fold; only one of them is written down.
+  -/
+  grounded : ∀ (k : String) (t : Transaction), s.txns[k]? = some t →
+    ∀ p ∈ t.postings, (s.knows? p.account).isSome
+  /-- Every account the state knows sits in realm `r`. -/
+  oneRealm : ∀ (k : String) (a : Account), s.accounts[k]? = some a → a.realm = r
+  /-- Every stored claim — every pending transaction — has exactly two legs. -/
+  twoLegs : ∀ (k : String) (t : Transaction), s.txns[k]? = some t → t.state = .pending →
+    t.postings.length = 2
+  /--
+  No realm has been shown an account. `showAccount` is the one operation that
+  shows one, and `createRealm` refuses a realm born seeing anything, so this is
+  what holds of every log `inv_state` is about. It is what lets the clauses
+  above speak of `knows?`: with no shown copy anywhere, what a reader can read
+  off a leg is what the ledger itself holds or derives.
+  -/
+  unshown : ∀ (k : String) (rm : Realm), s.realms[k]? = some rm → rm.accounts = []
+
+/-- The ledger starts with no transactions, no accounts and a room shown nothing. -/
+theorem inv_init : Inv Realm.selfId State.init := by
+  constructor
+  all_goals first
+    | (intro k t h; simp [State.init] at h; done)
+    | (intro k rm h
+       rcases getElem?_insert_cases h with ⟨-, rfl⟩ | ⟨-, h'⟩
+       · rfl
+       · simp at h')
+
+/-- A realm the state holds, under the invariant, has been shown nothing. -/
+theorem realm?_unshown {r : RealmId} {s : State} (h : Inv r s) {id : RealmId} {rm : Realm}
+    (hr : s.realm? id = some rm) : rm.accounts = [] :=
+  h.unshown id.val rm hr
+
+/-- So no room offers a copy of anything. -/
+theorem shownCopy?_eq_none {r : RealmId} {s : State} (h : Inv r s) (id : AccountId) :
+    s.shownCopy? id = none := by
+  simp only [State.shownCopy?]
+  refine List.findSome?_eq_none_iff.mpr ?_
+  intro rm hmem
+  obtain ⟨k, hk⟩ := exists_getElem?_of_mem_sortedValues hmem
+  simp [Realm.shown?, h.unshown k rm hk]
+
+/-- And reading an id is knowing it: there is no room's copy to fall back on. -/
+theorem reads?_eq_knows? {r : RealmId} {s : State} (h : Inv r s) (id : AccountId) :
+    s.reads? id = s.knows? id := by
+  simp only [State.reads?, shownCopy?_eq_none h id]
+  cases s.knows? id <;> rfl
+
+/-- Reading an account succeeds, under the invariant, only for one the state has or derives. -/
+theorem accountOf_ok {r : RealmId} {s : State} (hinv : Inv r s) {id : AccountId} {a : Account}
+    (h : accountOf s id = .ok a) : s.knows? id = some a :=
+  reads?_eq_knows? hinv id ▸ accountOf_reads h
+
+/--
+`reads_of_checkPostings` under the invariant: every leg a checked part writes
+names an account the state holds or derives, and one the part's realm may see.
+-/
+theorem account_of_checkPostings {r : RealmId} {s : State} (hinv : Inv r s) {author : MemberId}
+    {realm : RealmId} {allowed : List AccountId} {ps : List Posting} {u : Unit}
+    (h : checkPostings s author realm ps allowed = .ok u) :
+    ∀ p ∈ ps, ∃ a, s.knows? p.account = some a ∧ visible s realm a = true := by
+  intro p hp
+  obtain ⟨a, ha, hv⟩ := reads_of_checkPostings h p hp
+  exact ⟨a, reads?_eq_knows? hinv p.account ▸ ha, hv⟩
+
+/--
+Whether a state can answer for an id depends on the accounts it holds and on
+the id, and on nothing else: a purse is read off the id.
+-/
+theorem knows?_isSome_iff {s : State} {id : AccountId} :
+    (s.knows? id).isSome = ((s.account? id).isSome || (purseId? id).isSome) := by
+  simp only [State.knows?, State.purse?]
+  cases s.account? id <;> simp [Option.isSome_map]
+
+/-- So two states holding the same accounts answer for the same ids. -/
+theorem knows?_isSome_congr {s s' : State} {id : AccountId}
+    (h : (s'.account? id).isSome = (s.account? id).isSome) :
+    (s'.knows? id).isSome = (s.knows? id).isSome := by
+  rw [knows?_isSome_iff, knows?_isSome_iff, h]
+
+/-- An account the state holds is one it can answer for. -/
+theorem knows?_isSome_of_account? {s : State} {id : AccountId}
+    (h : (s.account? id).isSome) : (s.knows? id).isSome := by
+  rw [knows?_isSome_iff, h]; rfl
+
 /--
 Under the invariant, a leg of a stored transaction that names an account the
 state *holds* names one of this realm.
@@ -380,7 +440,7 @@ it belongs to is a fact about the id. What the rewrite below needs is only this
 much, because a purse is never kept from an earlier reading.
 -/
 theorem realmOf_of_inv {s : State} {r : RealmId} {k : String} {t : Transaction} (h : Inv r s)
-    (hk : s.txns[k]? = some t) {p : Posting} {a : Account}
+    (_hk : s.txns[k]? = some t) {p : Posting} {a : Account}
     (ha : s.account? p.account = some a) : s.realmOf p.account = some r := by
   have hk' : s.knows? p.account = some a := by simp [State.knows?, ha]
   simp only [State.realmOf, hk', Option.map_some, Option.some.injEq]
@@ -423,7 +483,7 @@ theorem putTxn_spec {s s' : State} {author : MemberId} {r : RealmId} {t : Transa
     {allowed : List AccountId} {cs : List Change} (h : Inv r s)
     (hok : putTxn s author r t allowed = .ok (s', cs)) :
     t.Balanced ∧ (∀ p ∈ t.postings, (s.knows? p.account).isSome) ∧
-      s'.txns = s.txns.insert t.id.val t ∧ s'.accounts = s.accounts ∧
+      s'.txns = s.txns.insert t.id.val t ∧ s'.accounts = s.accounts ∧ s'.realms = s.realms ∧
       (∀ t', Change.txn t' ∈ cs → t' = t) ∧ (t.state = .pending → t.postings.length = 2) := by
   simp only [putTxn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
     Except.pure] at hok
@@ -442,7 +502,7 @@ theorem putTxn_spec {s s' : State} {author : MemberId} {r : RealmId} {t : Transa
       have htwo : t.state = .pending → t.postings.length = 2 := fun hst => by
         simpa [hst] using hlegs
       refine ⟨hb, fun p hp => by
-        obtain ⟨a, ha, -⟩ := account_of_checkPostings hchk p hp
+        obtain ⟨a, ha, -⟩ := account_of_checkPostings h hchk p hp
         simp [ha], ?_⟩
       by_cases hlen : t.postings.length > maxPostings
       · rw [if_pos hlen] at hok; simp at hok
@@ -453,26 +513,31 @@ theorem putTxn_spec {s s' : State} {author : MemberId} {r : RealmId} {t : Transa
         · split at hok
           · simp only [Except.ok.injEq, Prod.mk.injEq] at hok
             obtain ⟨rfl, rfl⟩ := hok
-            refine ⟨rfl, rfl, ?_, htwo⟩
+            refine ⟨rfl, rfl, rfl, ?_, htwo⟩
             intro t' ht'
             simp only [written, List.singleton_append, List.mem_cons] at ht'
             rcases ht' with ht' | ht' <;> simp_all
           · simp only [Except.ok.injEq, Prod.mk.injEq] at hok
             obtain ⟨rfl, rfl⟩ := hok
-            refine ⟨rfl, rfl, ?_, htwo⟩
+            refine ⟨rfl, rfl, rfl, ?_, htwo⟩
             intro t' ht'
             simp only [written, List.mem_singleton] at ht'
             simp_all
       · simp only [Except.ok.injEq, Prod.mk.injEq] at hok
         obtain ⟨rfl, rfl⟩ := hok
-        refine ⟨rfl, rfl, ?_, htwo⟩
+        refine ⟨rfl, rfl, rfl, ?_, htwo⟩
         intro t' ht'
         simp only [written, List.mem_singleton] at ht'
         simp_all
 
-/-- A state that holds the same transactions in the same accounts is as invariant. -/
-theorem inv_of_eq {r : RealmId} {s s' : State} (h : Inv r s) (ht : s'.txns = s.txns)
-    (ha : s'.accounts = s.accounts) : Inv r s' := by
+/--
+A state that holds the same transactions in the same accounts, and whose rooms
+have been shown nothing, is as invariant.
+-/
+theorem inv_of_unshown {r : RealmId} {s s' : State} (h : Inv r s) (ht : s'.txns = s.txns)
+    (ha : s'.accounts = s.accounts)
+    (hr : ∀ (k : String) (rm : Realm), s'.realms[k]? = some rm → rm.accounts = []) :
+    Inv r s' := by
   have hacc : ∀ id, s'.account? id = s.account? id := by
     intro id; simp only [State.account?, ha]
   constructor
@@ -483,6 +548,32 @@ theorem inv_of_eq {r : RealmId} {s s' : State} (h : Inv r s) (ht : s'.txns = s.t
     exact h.grounded k t (ht ▸ hk) p hp
   · intro k a hk; exact h.oneRealm k a (ha ▸ hk)
   · intro k t hk; exact h.twoLegs k t (ht ▸ hk)
+  · exact hr
+
+/-- A state that holds the same transactions, accounts and realms is as invariant. -/
+theorem inv_of_eq {r : RealmId} {s s' : State} (h : Inv r s) (ht : s'.txns = s.txns)
+    (ha : s'.accounts = s.accounts) (hr : s'.realms = s.realms) : Inv r s' :=
+  inv_of_unshown h ht ha (fun k rm hk => h.unshown k rm (hr ▸ hk))
+
+/--
+Filing a realm that has been shown nothing keeps every room shown nothing.
+
+Every write to `realms` other than `showAccount`'s rebuilds a realm the state
+already held — a member let in or put out, a key rotated — with `{ r with … }`,
+so what it was shown is what it was shown before: nothing.
+-/
+theorem unshown_insert {m : Std.HashMap String Realm} {k : String} {rm : Realm}
+    (h : ∀ (k : String) (x : Realm), m[k]? = some x → x.accounts = []) (hrm : rm.accounts = []) :
+    ∀ (k' : String) (x : Realm), (m.insert k rm)[k']? = some x → x.accounts = [] := by
+  intro k' x hx
+  rcases getElem?_insert_cases hx with ⟨-, rfl⟩ | ⟨-, hx'⟩
+  · exact hrm
+  · exact h k' x hx'
+
+/-- Filing a realm shown nothing, and touching nothing else that `Inv` reads, keeps it. -/
+theorem inv_insert_realm {r : RealmId} {s : State} {k : String} {rm : Realm} (h : Inv r s)
+    (hrm : rm.accounts = []) : Inv r { s with realms := s.realms.insert k rm } :=
+  inv_of_unshown h rfl rfl (unshown_insert h.unshown hrm)
 
 /-- Writing a balanced transaction whose accounts all exist keeps the invariant. -/
 theorem inv_written {r : RealmId} {s : State} {t : Transaction} (h : Inv r s) (hb : t.Balanced)
@@ -509,6 +600,7 @@ theorem inv_written {r : RealmId} {s : State} {t : Transaction} (h : Inv r s) (h
     rcases getElem?_insert_cases hk with ⟨_, rfl⟩ | ⟨-, hk'⟩
     · exact hp
     · exact h.twoLegs k t' hk'
+  · exact h.unshown
 
 /-- Removing a transaction keeps the invariant. -/
 theorem inv_removed {r : RealmId} {s : State} (h : Inv r s) (id : TxId) :
@@ -519,15 +611,16 @@ theorem inv_removed {r : RealmId} {s : State} (h : Inv r s) (id : TxId) :
   · intro k t hk p hp; exact h.grounded k t (getElem?_erase_cases hk).2 p hp
   · intro k a hk; exact h.oneRealm k a hk
   · intro k t hk; exact h.twoLegs k t (getElem?_erase_cases hk).2
+  · exact h.unshown
 
 /-- Writing a transaction through `putTxn` keeps the invariant, and moves no account. -/
 theorem inv_putTxn {s s' : State} {author : MemberId} {r : RealmId} {t : Transaction}
     {allowed : List AccountId} {cs : List Change} (h : Inv r s)
     (hok : putTxn s author r t allowed = .ok (s', cs)) :
     Inv r s' ∧ s'.accounts = s.accounts := by
-  obtain ⟨hb, hacc, htxns, haccounts, -, htwo⟩ := putTxn_spec h hok
+  obtain ⟨hb, hacc, htxns, haccounts, hrealms, -, htwo⟩ := putTxn_spec h hok
   refine ⟨?_, haccounts⟩
-  refine inv_of_eq (s := (written s t).1) ?_ htxns haccounts
+  refine inv_of_eq (s := (written s t).1) ?_ htxns haccounts hrealms
   exact inv_written h hb hacc htwo
 
 /-! ## Writing through the helpers
@@ -619,8 +712,8 @@ theorem isSome_insert {α : Type} {m : Std.HashMap String α} {k k' : String} {v
 
 /-- Recording an account of this realm keeps the invariant. -/
 theorem inv_insert_account {r : RealmId} {s s' : State} {k : String} {a : Account} (h : Inv r s)
-    (ht : s'.txns = s.txns) (hacc : s'.accounts = s.accounts.insert k a) (ha : a.realm = r) :
-    Inv r s' := by
+    (ht : s'.txns = s.txns) (hacc : s'.accounts = s.accounts.insert k a)
+    (hr : s'.realms = s.realms) (ha : a.realm = r) : Inv r s' := by
   constructor
   · intro k' t hk; exact h.balanced k' t (ht ▸ hk)
   · intro k' t hk; exact h.keyed k' t (ht ▸ hk)
@@ -640,6 +733,7 @@ theorem inv_insert_account {r : RealmId} {s s' : State} {k : String} {a : Accoun
     · exact ha
     · exact h.oneRealm k' a' hk''
   · intro k' t hk; exact h.twoLegs k' t (ht ▸ hk)
+  · intro k' rm hk; exact h.unshown k' rm (hr ▸ hk)
 
 /-- An account an iteration found is an account the state has, so it is in this realm. -/
 theorem oneRealm_find? {r : RealmId} {s : State} (h : Inv r s) {p : Account → Bool} {a : Account}
@@ -675,7 +769,7 @@ theorem account_free_of_postingCount {s : State} {id : AccountId} (h : s.posting
 /-- Removing an account nothing points at keeps the invariant. -/
 theorem inv_erase_account {r : RealmId} {s s' : State} {id : AccountId} (h : Inv r s)
     (ht : s'.txns = s.txns) (hacc : s'.accounts = s.accounts.erase id.val)
-    (hfree : ∀ (k : String) (t : Transaction), s.txns[k]? = some t →
+    (hr : s'.realms = s.realms) (hfree : ∀ (k : String) (t : Transaction), s.txns[k]? = some t →
       ∀ p ∈ t.postings, p.account ≠ id) :
     Inv r s' := by
   constructor
@@ -699,6 +793,7 @@ theorem inv_erase_account {r : RealmId} {s s' : State} {id : AccountId} (h : Inv
     rw [hacc] at hk'
     exact h.oneRealm k' a' (getElem?_erase_cases hk').2
   · intro k' t hk; exact h.twoLegs k' t (ht ▸ hk)
+  · intro k' rm hk; exact h.unshown k' rm (hr ▸ hk)
 
 /-- Balancing depends only on the amounts: moving a posting to another account keeps it. -/
 theorem balanced_of_amounts_eq {t u : Transaction}
@@ -729,7 +824,7 @@ theorem inv_deleteLabel {s s' : State} {author : MemberId} {r : RealmId} {cs : L
       (R := fun (l : List Transaction) (b : State × List Change) =>
         (∀ x ∈ l, ∃ k : String, s.txns[k]? = some x) ∧ Inv r b.1 ∧ b.1.accounts = s.accounts)
       ?_ ?_ _ _ _ ⟨fun x hx => exists_getElem?_of_mem_sortedValues hx,
-        inv_of_eq h rfl rfl, rfl⟩ hforIn).2.1
+        inv_of_eq h rfl rfl rfl, rfl⟩ hforIn).2.1
     · rintro t l b b' ⟨hmem, hinv, hacc⟩ hstp
       refine ⟨fun x hx => hmem x (List.mem_cons_of_mem _ hx), ?_⟩
       obtain ⟨k, hk⟩ := hmem t (by simp)
@@ -771,7 +866,7 @@ theorem inv_mergeAccounts {s s' : State} {author : MemberId} {r : RealmId} {cs :
     · split at hok
       · simp at hok
       · rename_i dst hdst
-        have hdst' := accountOf_ok hdst
+        have hdst' := accountOf_ok h hdst
         split at hok
         · simp at hok
         · split at hok
@@ -794,7 +889,8 @@ theorem inv_mergeAccounts {s s' : State} {author : MemberId} {r : RealmId} {cs :
                           (t'.postings.any (fun p => p.account == from_)) = true →
                             s.txns[k]? = some t' ∧ t' ∈ l))
                     ?_ ?_ _ _ _ ⟨fun x hx => exists_getElem?_of_mem_sortedValues hx,
-                      inv_of_eq h rfl rfl, rfl, fun k t' hk _ => ⟨hk, mem_sortedValues hk⟩⟩ hloop1
+                      inv_of_eq h rfl rfl rfl, rfl,
+                      fun k t' hk _ => ⟨hk, mem_sortedValues hk⟩⟩ hloop1
                   · rintro t l b b' ⟨hmem, hinv, hacc, hfree⟩ hstp
                     obtain ⟨k, hk⟩ := hmem t (by simp)
                     refine ⟨fun x hx => hmem x (List.mem_cons_of_mem _ hx), ?_⟩
@@ -865,31 +961,32 @@ theorem inv_mergeAccounts {s s' : State} {author : MemberId} {r : RealmId} {cs :
                   simp only [Except.ok.injEq, Prod.mk.injEq] at hok
                   obtain ⟨rfl, -⟩ := hok
                   have hinit : Inv r { out1.1 with accounts := out1.1.accounts.erase from_.val } :=
-                    inv_erase_account hR.2.1 rfl rfl hfree2
+                    inv_erase_account hR.2.1 rfl rfl rfl hfree2
                   refine forIn_invariant (R := fun b : State × List Change => Inv r b.1) ?_ ?_ _ _ _
                     hinit hloop2
                   · intro x b b' hb hstp
                     split at hstp <;>
                       (simp only [Except.ok.injEq, ForInStep.yield.injEq] at hstp
                        subst hstp
-                       exact inv_of_eq hb rfl rfl)
+                       exact inv_of_eq hb rfl rfl rfl)
                   · intro x b b' hb hstp
                     split at hstp <;> simp at hstp
 
-/-- A loop that leaves transactions and accounts alone keeps the invariant. -/
+/-- A loop that leaves transactions, accounts and realms alone keeps the invariant. -/
 theorem inv_forIn_other {r : RealmId} {α : Type}
     {f : α → (State × List Change) → Except String (ForInStep (State × List Change))}
     (hf : ∀ a b stp, f a b = .ok stp →
-      stp.value.1.txns = b.1.txns ∧ stp.value.1.accounts = b.1.accounts)
+      stp.value.1.txns = b.1.txns ∧ stp.value.1.accounts = b.1.accounts ∧
+        stp.value.1.realms = b.1.realms)
     {l : List α} {b out : State × List Change} (h : Inv r b.1) (hforIn : forIn l b f = .ok out) :
     Inv r out.1 := by
   refine forIn_invariant (R := fun b : State × List Change => Inv r b.1) ?_ ?_ l b out h hforIn
   · intro a x x' hx hstp
-    obtain ⟨ht, ha⟩ := hf a x (.yield x') hstp
-    exact inv_of_eq hx ht ha
+    obtain ⟨ht, ha, hr⟩ := hf a x (.yield x') hstp
+    exact inv_of_eq hx ht ha hr
   · intro a x x' hx hstp
-    obtain ⟨ht, ha⟩ := hf a x (.done x') hstp
-    exact inv_of_eq hx ht ha
+    obtain ⟨ht, ha, hr⟩ := hf a x (.done x') hstp
+    exact inv_of_eq hx ht ha hr
 
 /-- A loop that only retires transactions keeps the invariant. -/
 theorem inv_forIn_removed {r : RealmId} {α : Type}
@@ -992,6 +1089,14 @@ theorem inv_settleClaim {s s' : State} {author : MemberId} {r : RealmId}
     | exact inv_writeAll h hok
     | simp at hok
 
+/-- Pinning a label leaves the realms where they were. -/
+theorem pinLabel_realms (s : State) (id : BudgetId) (label : LabelId) :
+    (pinLabel s id label).1.realms = s.realms := by
+  simp only [pinLabel]
+  split
+  · split <;> rfl
+  · rfl
+
 /-! ## Every operation keeps the invariant
 
 The cases below are the whole of `applyOp`. Most of them do not touch a
@@ -1018,7 +1123,19 @@ party records `addMember` and `putParty` write touch no transaction and no
 account, which is the whole of what `inv_of_eq` asks of a change.
 -/
 
-/-- Unfolds one operation and finishes the cases that leave transactions and accounts alone. -/
+/--
+Closes `rm.accounts = []` for a realm an operation files by rebuilding one the
+state held: that one was shown nothing, and a rebuild keeps what it was shown.
+-/
+macro "unshown_realm " hv:ident : tactic =>
+  `(tactic|
+    (have hu := realm?_unshown $hv:ident (by assumption)
+     simp [Realm.withMember, Realm.withoutMember, Realm.withoutAccount, hu]))
+
+/--
+Unfolds one operation and finishes the cases that leave transactions and
+accounts alone, and file no realm but one shown nothing.
+-/
 macro "plain_op " h:ident hv:ident : tactic =>
   `(tactic|
     (simp only [applyChecked, bind, Except.bind, pure, Except.pure, throw, throwThe,
@@ -1028,7 +1145,10 @@ macro "plain_op " h:ident hv:ident : tactic =>
        | (simp only [Except.ok.injEq, Prod.mk.injEq] at $h:ident
           obtain ⟨heq, -⟩ := $h:ident
           subst heq
-          exact inv_of_eq $hv:ident rfl rfl)
+          first
+            | exact inv_of_eq $hv:ident rfl rfl rfl
+            | (refine inv_of_unshown $hv:ident rfl rfl (unshown_insert (Inv.unshown $hv:ident) ?_)
+               unshown_realm $hv:ident))
        | simp at $h:ident))
 
 /--
@@ -1048,8 +1168,8 @@ def Part.Domestic (r : RealmId) (p : Part) : Prop := p.realm = r
 Whether an operation shows a realm an account of another realm.
 
 The one operation that takes a ledger out of the world `Inv` describes. A state
-with a view holds accounts of two realms — the room keeps a copy of what it was
-shown, so that a leg on it can be checked and rendered — and `oneRealm` says a
+with a view reads accounts of two realms — the room keeps a copy of what it was
+shown, so that a leg on it can be checked and rendered — and `unshown` says a
 state does not do that. So the theorem below is about every operation but this
 one, and what holds on the other side of the line is `Core/View.lean`: a
 reading balances, and names only accounts its room may see.
@@ -1070,7 +1190,16 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
     Inv r s' := by
   obtain ⟨hrights, -, hok⟩ := applyOp_eq.mp hok
   cases op with
-  | createRealm x => plain_op hok h
+  | createRealm x =>
+    -- A new realm is filed only once it is seen to have been shown nothing.
+    simp only [applyChecked, bind, Except.bind, pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw] at hok
+    repeat' split at hok
+    all_goals try (exfalso; revert hok; simp; done)
+    rename_i hempty
+    simp only [Except.ok.injEq, Prod.mk.injEq] at hok
+    obtain ⟨rfl, -⟩ := hok
+    exact inv_insert_realm h (by simpa using hempty)
   | putAccount a =>
     simp only [applyChecked, bind, Except.bind, pure, Except.pure, throw, throwThe,
       MonadExceptOf.throw] at hok
@@ -1081,11 +1210,11 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
       · simp only [Except.ok.injEq, Prod.mk.injEq] at hok
         obtain ⟨heq, -⟩ := hok
         subst heq
-        exact inv_insert_account h rfl rfl (h.oneRealm a.id.val old hold)
+        exact inv_insert_account h rfl rfl rfl (h.oneRealm a.id.val old hold)
     · simp only [Except.ok.injEq, Prod.mk.injEq] at hok
       obtain ⟨heq, -⟩ := hok
       subst heq
-      exact inv_insert_account h rfl rfl rfl
+      exact inv_insert_account h rfl rfl rfl rfl
   | mergeAccounts from_ into => exact inv_mergeAccounts h hok
   | deleteAccount id =>
     simp only [applyChecked, bind, Except.bind, pure, Except.pure, throw, throwThe,
@@ -1100,7 +1229,7 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
           simp only [Except.ok.injEq, Prod.mk.injEq] at hok
           obtain ⟨heq, -⟩ := hok
           subst heq
-          exact inv_erase_account h rfl rfl
+          exact inv_erase_account h rfl rfl rfl
             (fun k t hk => account_free_of_postingCount (by omega) hk)
   | setAccountRights id posters =>
     simp only [applyChecked, bind, Except.bind, pure, Except.pure, throw, throwThe,
@@ -1117,7 +1246,7 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
         · simp only [Except.ok.injEq, Prod.mk.injEq] at hok
           obtain ⟨heq, -⟩ := hok
           subst heq
-          exact inv_insert_account h rfl rfl (h.oneRealm id.val a ha)
+          exact inv_insert_account h rfl rfl rfl (h.oneRealm id.val a ha)
   | setAccountOwner id owner =>
     simp only [applyChecked, bind, Except.bind, pure, Except.pure, throw, throwThe,
       MonadExceptOf.throw] at hok
@@ -1133,7 +1262,7 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
         · simp only [Except.ok.injEq, Prod.mk.injEq] at hok
           obtain ⟨heq, -⟩ := hok
           subst heq
-          exact inv_insert_account h rfl rfl (h.oneRealm id.val a ha)
+          exact inv_insert_account h rfl rfl rfl (h.oneRealm id.val a ha)
   | putLabel l => plain_op hok h
   | deleteLabel id => exact inv_deleteLabel h hok
   | putParty p => plain_op hok h
@@ -1157,7 +1286,7 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
         intro a b stp hstp
         simp only [Except.ok.injEq] at hstp
         subst hstp
-        exact ⟨rfl, rfl⟩
+        exact ⟨rfl, rfl, rfl⟩
   | putTransaction t =>
     simp only [applyChecked, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
     repeat' split at hok
@@ -1258,7 +1387,7 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
        subst heq
        first
          | exact h
-         | (refine inv_insert_account h rfl rfl ?_
+         | (refine inv_insert_account h rfl rfl rfl ?_
             first
               | rfl
               | exact oneRealm_find? h (by assumption)))
@@ -1283,6 +1412,7 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
           obtain ⟨heq, -⟩ := hok
           subst heq
           exact inv_of_eq (inv_divideUp h hv) (pinLabel_frame _ _ _).1 (pinLabel_frame _ _ _).2
+            (pinLabel_realms _ _ _)
   | settle budget commodity hub due claimIds labelId =>
     simp only [applyChecked, bind, Except.bind, pure, Except.pure] at hok
     split at hok
@@ -1296,6 +1426,7 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
           obtain ⟨heq, -⟩ := hok
           subst heq
           exact inv_of_eq (inv_squareUp h hv) (pinLabel_frame _ _ _).1 (pinLabel_frame _ _ _).2
+            (pinLabel_realms _ _ _)
   | closeBudget budget among commodity hub date txnId claimIds labelId =>
     simp only [applyChecked, bind, Except.bind, pure, Except.pure, throw, throwThe,
       MonadExceptOf.throw] at hok
@@ -1315,14 +1446,14 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
               · simp only [Except.ok.injEq, Prod.mk.injEq] at hok
                 obtain ⟨heq, -⟩ := hok
                 subst heq
-                exact inv_of_eq h1 rfl rfl
+                exact inv_of_eq h1 rfl rfl rfl
               · split at hok
                 · simp at hok
                 · rename_i v2 hv2
                   simp only [Except.ok.injEq, Prod.mk.injEq] at hok
                   obtain ⟨heq, -⟩ := hok
                   subst heq
-                  exact inv_of_eq (inv_squareUp h1 hv2) rfl rfl
+                  exact inv_of_eq (inv_squareUp h1 hv2) rfl rfl rfl
   | reopenBudget budget => plain_op hok h
   | deleteBudget budget => plain_op hok h
   | issueInvoice inv sources => plain_op hok h
@@ -1385,8 +1516,11 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
          obtain ⟨heq, -⟩ := hok
          subst heq
          first
-           | exact inv_of_eq h rfl rfl
-           | exact inv_insert_account h rfl rfl htarget)
+           | exact inv_of_eq h rfl rfl rfl
+           | (refine inv_of_unshown h rfl rfl (unshown_insert h.unshown ?_)
+              unshown_realm h)
+           | (refine inv_insert_account (inv_insert_realm h ?_) rfl rfl rfl htarget
+              unshown_realm h))
       | simp at hok
   | revoke target member => plain_op hok h
   | setRole target member role => plain_op hok h
@@ -1476,7 +1610,8 @@ theorem inv_state (log : List Event)
       -- The genesis is believed, and this is the one hypothesis that says so.
       -- A whole state cannot be checked by folding it; what can be checked is
       -- that it is read at position 1 and nowhere else, which is `replay`'s
-      -- shape rather than a theorem.
+      -- shape rather than a theorem. Believing it includes believing its rooms
+      -- were shown nothing, which is `Inv.unshown` read at the genesis.
       exact inv_foldl_events rest g (hg e (by simp) g (by simp [hge]))
         (fun x hx => hd x (by simp [hx])) (fun x hx => hs x (by simp [hx]))
     | none =>
@@ -1521,7 +1656,7 @@ makes a part something another reader can apply on its own.
 theorem net_eq_zero_of_changes {s s' : State} {author : MemberId} {r : RealmId} {t : Transaction}
     {cs : List Change} (h : Inv r s) (hok : putTxn s author r t = .ok (s', cs))
     (t' : Transaction) (hmem : Change.txn t' ∈ cs) (c : String) : t'.net c = 0 := by
-  obtain ⟨hb, -, -, -, hch, -⟩ := putTxn_spec h hok
+  obtain ⟨hb, -, -, -, -, hch, -⟩ := putTxn_spec h hok
   rw [hch t' hmem]
   exact Transaction.net_of_balanced hb c
 

@@ -91,7 +91,7 @@ namespace Resources
 
 /-- The account with this id, or the error naming what is missing. -/
 def accountOf (s : State) (id : AccountId) : Except String Account :=
-  match s.knows? id with
+  match s.reads? id with
   | some a => .ok a
   | none => .error s!"no such account: {id.val}"
 
@@ -510,7 +510,7 @@ def checkBounds : Op → Except String Unit
     boundedName "a realm id" r.val
     boundedName "a budget id" b.budget.id.val
     boundedName "a budget name" b.budget.name
-    boundedList "a budget's participants" b.participants
+    boundedParticipants b.participants
     boundedList "a budget's claims" b.claims
   | .snapshot _ => .ok ()
   | .payClaim c p d => do
@@ -1173,6 +1173,11 @@ def applyChecked (s : State) (author : MemberId) (realm : RealmId) (op : Op) :
       throw "a realm is created with its author as its only admin"
     if r.generation != 0 then
       throw "a new realm starts at generation 0"
+    -- Nor is what it sees. Sight is given by `showAccount`, which asks whether
+    -- the account was the author's to show; a realm born already seeing one
+    -- would let anybody who may create a realm post to any account at all.
+    if !r.accounts.isEmpty then
+      throw "a new realm has been shown nothing"
     return ({ s with realms := s.realms.insert r.id.val r }, [.realm r])
   | .putAccount a =>
     -- An account that already exists keeps its owner, its realm and what it
@@ -2053,14 +2058,16 @@ def applyChecked (s : State) (author : MemberId) (realm : RealmId) (op : Op) :
       return ({ s with realms := s.realms.insert target.val shown }, [.realm shown])
     | none =>
       -- The room learns what the account is, which is the only way a leg on it
-      -- can ever be read as anything but an id. It is written down as well as
-      -- kept with the room: a reader that cannot look the account up cannot
-      -- check that a leg on it is open, or say whose it is.
+      -- can ever be read as anything but an id. It is kept with the room and
+      -- nowhere else: `knows?` reads it from there, so a reader can still check
+      -- that a leg on it is open and say whose it is, while the ledger's own
+      -- table goes on holding only the ledger's own accounts.
       let shown := r.withAccount a
-      return ({ s with realms := s.realms.insert target.val shown
-                       accounts := s.accounts.insert a.id.val a }, [.account a, .realm shown])
+      return ({ s with realms := s.realms.insert target.val shown }, [.realm shown])
   | .hideAccount target id =>
     let some r := s.realm? target | throw s!"no such realm: {target.val}"
+    if (r.shown? id).isNone then
+      throw s!"{id.val} was never shown to this realm"
     let hidden := r.withoutAccount id
     return ({ s with realms := s.realms.insert target.val hidden }, [.realm hidden])
   | .showBudget target bs =>
@@ -2071,9 +2078,22 @@ def applyChecked (s : State) (author : MemberId) (realm : RealmId) (op : Op) :
     -- see and everything it could say about them would be about nothing.
     if (r.shown? bs.account).isNone then
       throw s!"show this realm {bs.budget.shortName}'s account first"
-    -- The budget itself, under its own id: the room reads the one that exists
-    -- rather than opening a second of the same name.
-    return ({ s with budgets := s.budgets.insert bs.budget.id.val bs }, [.budget bs])
+    match s.budget? bs.budget.id with
+    | some existing =>
+      -- The same asymmetry as `showAccount`: a reader who holds the budget can
+      -- ask whether the author administers the realm it is kept in, and keeps
+      -- the record it has. What the author sent is never written over it — a
+      -- show that could would let any admin of any room rewrite any budget's
+      -- claims, participants and state by naming its id.
+      if existing.realm == target then
+        throw "a budget shown to a realm is one that lives somewhere else"
+      if !s.canAdminister author existing.realm then
+        throw s!"{existing.budget.shortName} is not yours to show"
+      return (s, [])
+    | none =>
+      -- The budget itself, under its own id: the room reads the one that exists
+      -- rather than opening a second of the same name.
+      return ({ s with budgets := s.budgets.insert bs.budget.id.val bs }, [.budget bs])
   | .snapshot _ =>
     -- Unreachable: `checkRights` refuses a snapshot before `applyChecked` is
     -- called at all. It is refused here too so that the two doors say the same

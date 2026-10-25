@@ -333,6 +333,12 @@ export interface Realm {
   name: string
   members: [string, RealmRole][]
   generation: number
+  /**
+   * Accounts this realm may see that are not its own, sorted by id, as
+   * `Realm.withAccount` keeps them: the room's copy of somebody else's account,
+   * which stays written in the realm it was written in. Format-version 9.
+   */
+  accounts: Account[]
 }
 
 /**
@@ -513,6 +519,9 @@ export type Op =
     }
   | { tag: 31; kind: 'reopenBudget'; budget: string }
   | { tag: 32; kind: 'deleteBudget'; budget: string }
+  | { tag: 54; kind: 'showAccount'; realm: string; account: Account }
+  | { tag: 55; kind: 'hideAccount'; realm: string; account: string }
+  | { tag: 56; kind: 'showBudget'; realm: string; budget: BudgetState }
   | { tag: 52; kind: 'claimCost'; budget: string; txn: string }
   | { tag: 53; kind: 'releaseCost'; budget: string; txn: string; member: string }
   | { tag: 33; kind: 'issueInvoice'; invoice: Invoice; sources: string[] }

@@ -11,7 +11,7 @@ open the receipt behind a cost that carries one.
 It is *thin* in one specific sense: the sequencer is a dumb, blind ordering
 service, so every fact on the screen is one this client worked out for itself
 from bytes it decrypted and checked. It speaks protocol version 2 (`/seq/v2`)
-and format version 8.
+and format version 9.
 
 ```
 npm ci
@@ -312,7 +312,7 @@ is no export and no way back, so it takes a deliberate confirmation, and the
 
 ## What it agrees with Lean about
 
-- **223 conformance vectors**, at format version 8. `src/conformance.test.ts`
+- **242 conformance vectors**, at format version 9. `src/conformance.test.ts`
   reads `conformance/vectors.json` — emitted by `resources gen-vectors` from the
   Lean core's own `step` — and for every vector decodes `stateHex` and
   `eventHex`, re-encodes them to check the codec both ways, applies `step`, and
@@ -393,6 +393,14 @@ is no export and no way back, so it takes a deliberate confirmation, and the
   themselves. The budget is what the people with links are let into; the costs
   are in it because they were re-entered there through a purse, since an account
   stays in the realm it was written in.
+- **Realms as views.** Format version 9 gives `Realm` a trailing `accounts`
+  list — the accounts it was shown that are not its own, sorted by id — and adds
+  `showAccount`, `hideAccount` and `showBudget`, each an admin's of the realm the
+  part names. A leg may name an account the part's realm owns or was shown, and
+  who may write it is asked of that realm (`canPostLegIn`); a `purse.<realm>.<party>`
+  id is an account without being opened, read off the id. A reading of an entry
+  in which a purse of the part's realm stands in for legs it could not see is a
+  redaction, and `putGuard` refuses one over a reading that has no purse in it.
 - **Every authorisation rule.** `Op.rights` is a total table here as it is in
   `Core/Event.lean`, consulted once at the top of `applyOp` before any state is
   read for effect; `checkBounds` runs next; and what a rule cannot decide is

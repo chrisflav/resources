@@ -746,10 +746,15 @@ theorem symm {o : Op} {s t : State} (h : Agree o s t) : Agree o t s :=
 
 end Agree
 
-/-- Two states with the same accounts and members read an account the same way. -/
+/--
+Two states with the same accounts, realms and members read an account the same
+way: the realms because a room's shown copy is read too.
+-/
 theorem accountOf_congr {s t : State} (ha : s.accounts = t.accounts)
-    (hm : s.members = t.members) (id : AccountId) : accountOf s id = accountOf t id := by
-  simp only [accountOf, State.knows?, State.account?, State.purse?, ha, hm]
+    (hr : s.realms = t.realms) (hm : s.members = t.members) (id : AccountId) :
+    accountOf s id = accountOf t id := by
+  simp only [accountOf, State.reads?, State.shownCopy?, State.knows?, State.account?,
+    State.purse?, ha, hr, hm]
 
 /-- Two states with the same realms and budgets agree on who may write which leg. -/
 theorem canPostLeg_congr {s t : State} (hr : s.realms = t.realms) (hb : s.budgets = t.budgets)
@@ -782,7 +787,7 @@ theorem checkPostings_congr {s t : State} (ha : s.accounts = t.accounts)
   | nil => rfl
   | cons p ps ih =>
     simp only [checkPostings, List.forIn_cons, bind, Except.bind, throw, throwThe,
-      MonadExceptOf.throw, pure, Except.pure, accountOf_congr ha hm, canPostLegIn_congr hr hb,
+      MonadExceptOf.throw, pure, Except.pure, accountOf_congr ha hr hm, canPostLegIn_congr hr hb,
       visible_congr hr] at ih ⊢
 
 /-- Checking legs that are already there reads the same three maps. -/
@@ -794,7 +799,7 @@ theorem checkOwnLegs_congr {s t : State} (ha : s.accounts = t.accounts)
   | nil => rfl
   | cons p ps ih =>
     simp only [checkOwnLegs, List.forIn_cons, bind, Except.bind, throw, throwThe,
-      MonadExceptOf.throw, pure, Except.pure, accountOf_congr ha hm, canPostLegIn_congr hr hb,
+      MonadExceptOf.throw, pure, Except.pure, accountOf_congr ha hr hm, canPostLegIn_congr hr hb,
       visible_congr hr] at ih ⊢
 
 /-- Two states with the same realms agree about who administers one. -/
