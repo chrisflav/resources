@@ -236,11 +236,20 @@ private def realms (db : SQLite) : IO (Std.HashMap String Realm) := do
   let members ← Db.rows TripleRow db
     "SELECT realm_id, member_id, role FROM realm_member ORDER BY realm_id, member_id"
   let byRealm := groupBy members (·.a)
+  -- What each realm was shown, as the records it keeps for them. A record that
+  -- does not read back is not something to guess about: the state that wrote it
+  -- is in the log, and `resources rebuild` writes it again from there.
+  let shownRows ← Db.rows TripleRow db
+    "SELECT realm_id, account_id, record FROM realm_account ORDER BY realm_id, account_id"
+  let shown := groupBy shownRows (·.a)
+  let recordOf (x : TripleRow) : Option Account :=
+    (Json.parse x.c >>= fromJson?).toOption
   return rows.foldl (fun m r =>
     m.insert r.id
       { id := ⟨r.id⟩, name := r.name, generation := r.generation.toInt.toNat
         members := (byRealm.getD r.id #[]).toList.map fun x =>
-          (⟨x.b⟩, (RealmRole.ofString? x.c).getD .viewer) }) {}
+          (⟨x.b⟩, (RealmRole.ofString? x.c).getD .viewer)
+        accounts := (shown.getD r.id #[]).toList.filterMap recordOf }) {}
 
 /-- The identities this ledger knows. -/
 private def members (db : SQLite) : IO (Std.HashMap String Member) := do

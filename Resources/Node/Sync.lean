@@ -338,6 +338,15 @@ private def conflict? (st : State) (intervening : List (RealmId × Op)) (e : Eve
     match applyOp s e.author p.realm p.op with
     | .ok (next, _) => s := next
     | .error why =>
+      -- A room's reading of an entry this node holds in full is refused here by
+      -- design (`supersedes`), exactly as it was when the event was committed:
+      -- the writer checks it against what a reader of only the room holds, and
+      -- that is the question to ask again, rather than whether it applies here.
+      let told := match p.op with
+        | .putTransaction t => isRedaction p.realm t
+        | .deleteTransaction _ => true
+        | _ => false
+      if told && (Ctx.checkRoomPart st s e.author p.realm p.op).toOption.isSome then continue
       return some s!"event {e.id} conflicts with what the sequencer has: its part {i}, \
                      in realm '{p.realm.val}', {why}"
   for (p, i) in e.parts.zipIdx do

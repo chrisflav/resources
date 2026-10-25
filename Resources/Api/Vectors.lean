@@ -713,6 +713,27 @@ private def potShownToMara : Except String State := afterIn ⟨"realm-flat"⟩ p
   [.grant ⟨"realm-flat"⟩ ⟨"mara"⟩ .admin
     (acc "acc-mara-flat" "Assets.Purse.Mara" .asset ⟨"party-mara"⟩)]
 
+/-- The room shown the budget, with Mara in it as somebody who may take a cost and no more. -/
+private def budgetShownToMara : Except String State := afterIn ⟨"realm-flat"⟩ budgetShown
+  [.grant ⟨"realm-flat"⟩ ⟨"mara"⟩ .viewer
+    (acc "acc-mara-flat" "Assets.Purse.Mara" .asset ⟨"party-mara"⟩)]
+
+/-- The room shown the budget, after you took Anna's groceries from it. -/
+private def budgetShownTaken : Except String State := afterIn ⟨"realm-flat"⟩ budgetShown
+  [.claimCost ⟨"b-hut"⟩ ⟨"t-hut2"⟩]
+
+/--
+The entry that settles what was taken, as the store writes it: computed by
+`Budget.claimSettlementOf` from the state the room holds, so the vector is the
+arithmetic and not a copy of it.
+-/
+private def claimSettled : Transaction :=
+  let st := stateOf budgetShownTaken
+  match Budget.claimSettlementOf (((st.budget? ⟨"b-hut"⟩).map (·.budget)).getD hut) st
+      ⟨"realm-flat"⟩ eur ⟨"t-taken"⟩ day "self" with
+  | .ok (some t) => t
+  | _ => txn "t-taken" []
+
 /-- Every fixture, by name: what `setupErrors` reads. -/
 private def fixtures : List (String × Except String State) :=
   [ ("base", base), ("spent", spent), ("tiny", tiny), ("twoTxns", twoTxns), ("merged", merged)
@@ -737,7 +758,8 @@ private def fixtures : List (String × Except String State) :=
   , ("paidIn", paidIn), ("flatInvoice", flatInvoice), ("flatPayer", flatPayer)
   , ("cabinAbroad", cabinAbroad), ("flatShown", flatShown), ("flatRedacted", flatRedacted)
   , ("flatFull", flatFull), ("potShown", potShown), ("budgetShown", budgetShown)
-  , ("farSeen", farSeen), ("potShownToMara", potShownToMara) ]
+  , ("farSeen", farSeen), ("potShownToMara", potShownToMara)
+  , ("budgetShownToMara", budgetShownToMara), ("budgetShownTaken", budgetShownTaken) ]
 
 /-- The fixtures that did not apply, and what they were refused with. -/
 def setupErrors : List String :=
@@ -1598,7 +1620,44 @@ private def viewScenarios : List Scenario :=
   , inRealm "showing-a-budget-the-reader-has-keeps-its-record"
       "The author administers the budget's realm, so the show is taken; but the reader \
        keeps the record it has rather than the one the show carried, and nothing changes."
-      ⟨"realm-flat"⟩ potShown (.showBudget ⟨"realm-flat"⟩ { hutState with participants := [] }) ]
+      ⟨"realm-flat"⟩ potShown (.showBudget ⟨"realm-flat"⟩ { hutState with participants := [] })
+  , inRealm "allocate-a-shown-budget-from-the-room"
+      "An admin of the room a budget was shown to divides it there. Every share lands on \
+       the person's purse in the room, whatever account they named, and the claim that \
+       squares them up runs between purses: accounts every reader of the room can name."
+      ⟨"realm-flat"⟩ budgetShown
+      (.allocate ⟨"b-hut"⟩ among eur day none ⟨"t-ralloc"⟩ [⟨"t-rclaim1"⟩, ⟨"t-rclaim2"⟩]
+        ⟨"lbl-hut"⟩)
+  , inRealm "close-a-shown-budget-from-the-room"
+      "Closing from the room divides what is left among the recorded participants, on \
+       their purses there, squares them up, and marks the budget closed for every reader."
+      ⟨"realm-flat"⟩ budgetShown
+      (.closeBudget ⟨"b-hut"⟩ none eur none day ⟨"t-ralloc"⟩ [⟨"t-rclaim1"⟩, ⟨"t-rclaim2"⟩]
+        ⟨"lbl-hut"⟩)
+  , asMemberIn "refuses-closing-a-shown-budget-as-a-member-of-the-room"
+      "Somebody who may take a cost in the room may not decide about the pot: closing is \
+       an admin's, in the room as in the budget's own realm." ⟨"mara"⟩ ⟨"realm-flat"⟩
+      budgetShownToMara
+      (.closeBudget ⟨"b-hut"⟩ none eur none day ⟨"t-ralloc"⟩ [⟨"t-rclaim1"⟩] ⟨"lbl-hut"⟩) true
+  , asMemberIn "refuses-allocating-a-shown-budget-as-a-member-of-the-room"
+      "Nor divide it." ⟨"mara"⟩ ⟨"realm-flat"⟩ budgetShownToMara
+      (.allocate ⟨"b-hut"⟩ among eur day none ⟨"t-ralloc"⟩ [⟨"t-rclaim1"⟩] ⟨"lbl-hut"⟩) true
+  , inRealm "refuses-setting-participants-from-the-room"
+      "Who a budget is divided among is part of its record, and its record is the keeping \
+       realm's: a room may divide a pot it was shown, not rewrite it."
+      ⟨"realm-flat"⟩ budgetShown (.setParticipants ⟨"b-hut"⟩ weighted) true
+  , asMemberIn "a-member-pays-into-a-shown-pot-from-their-purse"
+      "A purse named by a member's id is that member's: bridged to them, owned by the \
+       party this reader files them under. So somebody in the room may put money into \
+       the pot from their purse there without anybody having opened it."
+      ⟨"mara"⟩ ⟨"realm-flat"⟩ budgetShownToMara
+      (.putTransaction (txn "t-mara-in" [cents "purse.realm-flat.mara" (-500), cents "acc-hut" 500]
+        "Mara's share of the wood"))
+  , inRealm "settle-a-taken-cost-of-a-shown-budget"
+      "What somebody took is settled by a new entry in the room: the pot gives up what is \
+       left of the cost, on a leg carrying its id, and the taker's purse receives it. The \
+       cost itself is not rewritten." ⟨"realm-flat"⟩ budgetShownTaken
+      (.putTransaction claimSettled) ]
 
 /-- Every scenario, in the order the file writes them. -/
 def scenarios : List Scenario :=

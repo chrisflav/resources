@@ -214,23 +214,44 @@ export function purseIdOf(id: string): [string, string] | null {
 }
 
 /**
+ * The name a person goes by in every room (`State.personKey`).
+ *
+ * `Party.selfId` means whoever is reading, so the owner of a ledger is the self
+ * party in their own books and a party keyed by their member id in everybody
+ * else's. A member id means the same person everywhere, so a member is named by
+ * it; somebody who is only a party is named by that party's id. A key that is
+ * already a member id stays what it is.
+ */
+export function personKey(s: State, owner: string): string {
+  if (s.members.has(owner)) return owner
+  // A keyed ledger keeps `self` beside its key, on the same party; nobody else
+  // has heard of `self`, so the key is the name unless there is no other.
+  const theirs = sortedValues(s.members).filter((x) => x.party === owner)
+  const m = theirs.find((x) => x.id !== selfMemberId) ?? theirs[0]
+  return m === undefined ? owner : m.id
+}
+
+/**
  * The purse an id names, derived rather than stored. `State.purse?`.
  *
- * An asset, owned by the party it stands for, in the room that named it, and
- * bridged to the member whose party that is when the ledger knows one. Its name
- * is the party's id rather than the party's name on purpose: a room that has
- * never been told who somebody is should not be inventing a name for them.
+ * An asset, in the room that named it. The person in the id is a `personKey`:
+ * a member's purse is owned by the party this reader files that member's
+ * spending under and bridged to them; a party's purse is owned by that party
+ * and bridged to whichever member it is, when the ledger knows one. Its name is
+ * the key rather than anybody's name on purpose: a room that has never been told
+ * who somebody is should not be inventing a name for them.
  */
 export function purseOfId(s: State, id: string): Account | null {
   const hit = purseIdOf(id)
   if (hit === null) return null
   const [realm, party] = hit
-  const bridge = sortedValues(s.members).find((m) => m.party === party)
+  const member = s.members.get(party)
+  const bridge = member ?? sortedValues(s.members).find((m) => m.party === party)
   return {
     id,
     name: 'Purse.' + party,
     kind: 'asset',
-    owner: party,
+    owner: member === undefined ? party : member.party,
     commodity: null,
     iban: null,
     note: null,

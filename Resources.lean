@@ -28,6 +28,7 @@ import Resources.Store.Commit
 import Resources.Store.Repo
 import Resources.Store.Pendings
 import Resources.Store.Budgets
+import Resources.Store.Migrate
 import Resources.Store.Blob
 import Resources.Store.Tokens
 import Resources.Import.Csv

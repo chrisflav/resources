@@ -139,13 +139,61 @@ def realmOf (ctx : Ctx) (b : Budget) : IO RealmId := do
   let st ← ctx.state.get
   return ((st.budget? b.id).map (·.realm)).getD Realm.selfId
 
+/--
+The room a budget was shown to, if it was shown to one.
+
+The first in id order whose shown accounts include the pot. A budget is shown
+to one room in every flow that writes one — `share` refuses a second — so
+"first" is a tie-break nobody reaches rather than a choice.
+-/
+def roomOf? (st : State) (bs : BudgetState) : Option RealmId :=
+  (st.realmsSorted.find? fun r => r.id != bs.realm && (r.shown? bs.account).isSome).map (·.id)
+
+/--
+Where what is decided about a budget is written: the room it was shown to, or
+else the realm that keeps it.
+
+A division, a claim, a close are decisions about the people in the pot, and a
+shown budget's people are in the room — written in the books that keep it,
+nobody but the keeper would ever read them. The costs stay where they were
+written; only the decisions move.
+-/
+def decidedIn (ctx : Ctx) (b : Budget) : IO RealmId := do
+  let st ← ctx.state.get
+  match st.budget? b.id with
+  | some bs => return (roomOf? st bs).getD bs.realm
+  | none => return Realm.selfId
+
+/-- Whether the budget's decisions are written in a room it was shown to. -/
+def decidedInRoom (ctx : Ctx) (b : Budget) : IO Bool := do
+  let st ← ctx.state.get
+  return match st.budget? b.id with
+    | some bs => (roomOf? st bs).isSome
+    | none => false
+
+/--
+The people a decision names, as the room will read them.
+
+Every reader of a room applies the part to its own state, and `Party.selfId`
+in it means whoever is reading: written as you, a share of yours would land on
+each guest's own purse in their reading and on yours in yours. So a decision
+written in a room names everybody by `State.personKey`, which means the same
+person to every reader; one written in the realm that keeps the budget is
+read by nobody else and is left as it was.
+-/
+def forRoom (ctx : Ctx) (b : Budget) (among : List Participant) (hub : Option PartyId) :
+    IO (List Participant × Option PartyId) := do
+  if !(← decidedInRoom ctx b) then return (among, hub)
+  let st ← ctx.state.get
+  return (among.map fun p => { p with owner := st.personKey p.owner }, hub.map st.personKey)
+
 /-- The budget's own account. -/
 def account (ctx : Ctx) (b : Budget) : IO Account := do
   Accounts.ensure ctx b.name (kind := some .equity) (realm := ← realmOf ctx b)
 
 /-- The budget's label, ensured, so its costs can be found as a group. -/
 def labelOf (ctx : Ctx) (b : Budget) : IO Label := do
-  Labels.ensure ctx b.label (← realmOf ctx b)
+  Labels.ensure ctx b.label (← decidedIn ctx b)
 
 /--
 Who this budget is divided among, if that has been said.
@@ -266,6 +314,11 @@ land in an account of theirs, or the division has quietly made it yours.
 account, which is why this runs first.
 -/
 def targetsOf (ctx : Ctx) (b : Budget) (among : List Participant) : IO (List AccountId) := do
+  -- Divided from a room, every share lands on a purse there, and a purse is
+  -- read off its id: there is nothing to create and nothing of anybody's to
+  -- check. `Core` asks the one question left, whether somebody appears twice.
+  if ← decidedInRoom ctx b then
+    return ← IO.ofExcept (Budget.roomTargets (← ctx.state.get) (← decidedIn ctx b) among)
   let realm ← realmOf ctx b
   -- One row per person. Two rows for the same owner would each be topped up
   -- against that owner's whole total, and both would be wrong.
@@ -301,6 +354,8 @@ accounts nobody needed.
 -/
 private def ensureSettlementAccounts (ctx : Ctx) (b : Budget) (commodity : Commodity)
     (among : List Participant) : IO Unit := do
+  -- A room settles on purses, which nobody has to open.
+  if ← decidedInRoom ctx b then return
   let s ← ctx.state.get
   let owners := ((Budget.standings b s commodity).map (·.owner) ++ among.map (·.owner)).eraseDups
   for owner in owners do
@@ -377,8 +432,9 @@ def settle (ctx : Ctx) (b : Budget) (actor : String) (commodity : Commodity := C
   ensureSettlementAccounts ctx b commodity []
   let ids ← freshClaimIds ctx b commodity []
   let before ← ctx.state.get
+  let (_, hub) ← forRoom ctx b [] hub
   let changes ← ctx.commit actor [.settle b.id commodity hub byDate ids lbl.id]
-    (kind := "resettle") (kinds := settlementKinds before ids none) (realm := ← realmOf ctx b)
+    (kind := "resettle") (kinds := settlementKinds before ids none) (realm := ← decidedIn ctx b)
   return Change.written changes
 
 /--
@@ -396,102 +452,6 @@ def resettle (ctx : Ctx) (b : Budget) (actor : String)
   if (← balance ctx b commodity).minor != 0 then return #[]
   settle ctx b actor commodity
 
-/-! ## Two rooms at once
-
-An account cannot be in two realms, and the reason is arithmetic rather than
-policy: a realm is a key, a balance is a fold over the postings a reader can
-decrypt, and an account whose postings were spread across two realms would give
-everybody holding one key a number that is wrong and looks right. So a cost that
-belongs in a budget somebody else can read is *re-entered* rather than
-relabelled, in the shape the ledger already has for money that is true in two
-rooms at once: a purse and the bridge it mirrors.
-
-These three are what that takes. `shareInto` uses them for a budget moving into
-a realm, and `lend` for one cost joining a budget that is already there.
--/
-
-/--
-The purse a member holds in a realm.
-
-There is one per member per realm and the `grant` that let them in opened it, so
-it is found by what it bridges rather than by its name.
--/
-def purseIn (st : State) (realm : RealmId) (m : MemberId) : Option Account :=
-  (sortedValues st.accounts).find? (fun a => a.realm == realm && a.bridgeOf == some m)
-
-/--
-Your side of that purse, in your own books: what your ledger calls the money you
-have put into a room other people can read.
-
-Found by what it mirrors rather than by its name, because `mirrorOf` is only
-ever set when an account is made -- it is what says the two are the same money,
-and saying it later would be saying it about a different pair -- while a name is
-only unique, and something else may have taken it.
--/
-def mirrorOfPurse (ctx : Ctx) (b : Budget) (bridge : Account) (actor : String) : IO Account := do
-  let st ← ctx.state.get
-  match (sortedValues st.accounts).find? (fun a => a.mirrorOf == some bridge.id) with
-  | some a => return a
-  | none =>
-    let base := s!"Assets.Shared.{Budget.shortName b}"
-    let taken (n : String) : Bool := (st.accountByNameIn? Realm.selfId n).isSome
-    let mut name := base
-    let mut n := 2
-    while taken name && n < 1000 do
-      name := s!"{base}{n}"
-      n := n + 1
-    let mirror : Account :=
-      { id := ⟨← freshId⟩, name, kind := .asset, realm := Realm.selfId
-        mirrorOf := some bridge.id }
-    discard <| ctx.commit actor [.putAccount mirror] (kind := "share")
-    return mirror
-
-/--
-One cost, entered in both rooms at once.
-
-`moves` picks the legs that are leaving your books -- what the money bought.
-Your realm keeps the payment and sends those legs to the mirror: `Assets.Cash
--50, Assets.Shared.Trip +50`. The shared realm sees your purse funding the
-budget there: `Purse.you -50, Budget.Trip +50`. Each part balances on its own,
-which is what makes it readable by somebody holding one of the two keys, and the
-mirror and the bridge move by equal and opposite amounts, which is what makes
-the pair neither create money nor destroy it.
-
-Two entries rather than one in two parts, and the reason is the guard on
-rewriting a transaction: a part may only touch an entry that already has a leg
-in the realm it names, which is what stops anybody hanging legs of their own off
-somebody else's entry. So the shared realm gets an entry of its own, and the two
-point at each other.
-
-Both go in one event: the two have to be told at the same time, or the pair is a
-statement only one of them heard.
--/
-def reenter (ctx : Ctx) (t : Transaction) (moves : Posting → Bool)
-    (mirror bridge into : Account) (realm : RealmId) (actor : String) :
-    IO (Option Transaction) := do
-  let held := (t.postings.filterMap fun p =>
-    if moves p then some p.amount.minor else none).sum
-  if held == 0 then return none
-  let commodity := ((t.postings.find? moves).map (·.amount.commodity)).getD Commodity.eur
-  let sharedId : TxId := ⟨← freshId⟩
-  let mine : Transaction :=
-    { t with postings := t.postings.map fun p =>
-        if moves p then
-          { p with account := mirror.id, origin := p.origin <|> some sharedId.val }
-        else p }
-  -- The copy is written by you, not imported: carrying the bank line's source
-  -- would make it a second import of the same line, which `Core` refuses.
-  let theirs : Transaction :=
-    { t with
-      id := sharedId,
-      source := .manual actor,
-      postings :=
-        [{ account := bridge.id, amount := ⟨commodity, -held⟩, origin := some t.id.val },
-         { account := into.id, amount := ⟨commodity, held⟩, origin := some t.id.val }] }
-  discard <| ctx.commitParts actor
-    [(Realm.selfId, .putTransaction mine), (realm, .putTransaction theirs)] "share"
-  return some mine
-
 /-! ## Adding to a budget -/
 
 /--
@@ -504,40 +464,34 @@ untouched and reconciliation against a statement still holds. It is
 question about the kind of account rather than whose it is, a cost a friend paid
 for is lent exactly the way one of yours is.
 
-Unless the budget lives in a realm of its own, and then redirecting the leg is
-not something that can be done at all: the leg would be in one realm and the
-payment beside it in another, which `Core` refuses because the two could never
-be read as one entry. So the cost is re-entered instead, exactly as `shareInto`
-re-enters the costs a budget already held when it moves — your books keep the
-payment and send what it bought to the mirror, the shared realm sees your purse
-funding the budget there. What you asked for is what happens either way: the
-cost is in the budget, and the budget is where everybody can see it.
+A budget shown to a room is lent into the same way. The pot is still an account
+in your books, so the cost is still one entry in them; the room is told its
+reading of it because every commit tells the rooms it touches (`Ctx.roomParts`),
+not because anything here remembers to.
+
+The books that keep the pot are the only ones that can do this. A guest holds a
+copy of the pot's record and nothing to post into, so a guest who paid for
+something says so in the room (`contribute`) instead; and a budget living in a
+realm of its own is the shape sharing used to take, which a cost cannot be moved
+into at all — `migrate-views` is what brings it back into your books.
 -/
 def lend (ctx : Ctx) (b : Budget) (ids : Array TxId) (actor : String) :
     IO (Array Transaction) := do
   if b.closed then
     throw <| IO.userError s!"{Budget.shortName b} is closed; reopen it to add costs"
-  let realm ← realmOf ctx b
-  if realm == Realm.selfId then
-    return ← Txns.moveMany ctx ids b.name actor
   let st ← ctx.state.get
-  let into ← account ctx b
-  let some bridge := purseIn st realm ctx.member
-    | throw <| IO.userError
-        s!"you hold no purse in the realm {Budget.shortName b} is shared in, so there is \
-           nothing for the cost to be funded from there"
-  let mirror ← mirrorOfPurse ctx b bridge actor
-  -- The same leg `moveMany` would have redirected: what the money bought, which
-  -- is deliberately a question about the kind of account rather than whose it
-  -- is — a cost a friend paid for is lent the way one of yours is.
-  let onSheet := ((sortedValues st.accounts).filter Account.holdsMoney).map (·.id)
-  let mut out : Array Transaction := #[]
-  for id in ids do
-    let some t := st.txn? id | continue
-    match ← reenter ctx t (fun p => !onSheet.contains p.account) mirror bridge into realm actor with
-    | some written => out := out.push written
-    | none => pure ()
-  return out
+  let some bs := st.budget? b.id | throw <| IO.userError s!"no such budget: {b.id.val}"
+  if (st.account? bs.account).isNone then
+    throw <| IO.userError
+      s!"{Budget.shortName b} is kept in somebody else's books, and only they can lend a cost \
+         into it; an admin of the room can record what you paid with \
+         'resources budget contribute'"
+  if bs.realm != Realm.selfId then
+    throw <| IO.userError
+      s!"{Budget.shortName b} lives in a realm of its own, the way shared budgets used to, and \
+         a cost in your books cannot be moved into it; 'resources budget migrate-views' brings \
+         it back into your books, where it can be shown to the people instead"
+  Txns.moveMany ctx ids b.name actor
 
 /--
 Records a cost somebody else paid for, straight into the budget.
@@ -549,15 +503,20 @@ touches are the budget and one belonging to them.
 def contribute (ctx : Ctx) (b : Budget) (from_ : Account) (amount : Amount) (date : Date)
     (narration : String) (actor : String) (payee : Option String := none) :
     IO Transaction := do
-  let acc ← account ctx b
+  -- A shown budget's pot is named by the id the budget records: a guest holds
+  -- the room's copy of it and nothing of that name in their own books, and the
+  -- contribution is written in the room, where the pot can be seen.
+  let pot ← if ← decidedInRoom ctx b then
+      pure (((← ctx.state.get).budget? b.id).map (·.account)).get!
+    else pure (← account ctx b).id
   let t : Transaction :=
     { id := ⟨← freshId⟩, date, payee, narration
       postings :=
-        [{ account := acc.id, amount },
+        [{ account := pot, amount },
          { account := from_.id, amount := ⟨amount.commodity, -amount.minor⟩ }]
       source := .manual actor }
   let changes ← ctx.commit actor [.contribute b.id t] (kind := "contribute")
-    (realm := ← realmOf ctx b)
+    (realm := ← decidedIn ctx b)
   match (Change.written changes)[0]? with
   | some added => return added
   | none => throw <| IO.userError "a contribution has to be an amount that was spent"
@@ -596,9 +555,10 @@ def allocate (ctx : Ctx) (b : Budget) (among : List Participant) (actor : String
   let txnId : TxId := ⟨← freshId⟩
   let ids ← freshClaimIds ctx b commodity among
   let before ← ctx.state.get
+  let (among, hub) ← forRoom ctx b among hub
   let changes ← ctx.commit actor [.allocate b.id among commodity today hub txnId ids lbl.id]
     (kind := "allocate") (kinds := settlementKinds before ids (some txnId))
-    (realm := ← realmOf ctx b)
+    (realm := ← decidedIn ctx b)
   let written := Change.written changes
   match written.find? (·.id == txnId) with
   | none => return none
@@ -607,57 +567,70 @@ def allocate (ctx : Ctx) (b : Budget) (among : List Participant) (actor : String
 /-! ## Sharing a budget -/
 
 /--
-Moves a budget's costs into a realm other people can read.
+Whether a budget can be shown to a room at all, asked before anything is made.
 
-An account cannot be in two realms, and the reason is arithmetic rather than
-policy: a realm is a key, a balance is a fold over the postings a reader can
-decrypt, and an account whose postings were spread across two realms would give
-everybody holding one key a number that is wrong and looks right. So the costs
-are *re-entered* rather than relabelled, in the shape the ledger already has for
-money that is true in two rooms at once -- a purse and the bridge it mirrors.
-
-Each cost becomes one transaction in two parts. Your realm keeps the payment and
-sends what it bought to a mirror account: `Assets.Cash -50, Assets.Shared.Trip
-+50`. The shared realm sees your bridge funding the budget there: `Purse.you
--50, Budget.Trip +50`. Each part balances on its own, which is what makes it
-readable by somebody holding one of the two keys, and the mirror and the bridge
-move by equal and opposite amounts, which is what makes the pair neither create
-money nor destroy it.
-
-What it is *for* is that everybody let into that realm can now see the costs and
-say which were theirs. What comes back is the new budget, which is the one to
-divide.
+It has to be kept in your own books, with its pot there, and not be shown to a
+room already: a second room would be a second set of people deciding about the
+same pot, each without hearing the other.
 -/
-def shareInto (ctx : Ctx) (b : Budget) (realm : RealmId) (bridge : Account) (actor : String) :
-    IO (Budget × Nat) := do
-  let here ← realmOf ctx b
-  if here != Realm.selfId then
-    throw <| IO.userError s!"{Budget.shortName b} is already in a realm of its own"
-  let old ← account ctx b
-  -- The budget again, in the realm the people are in. A new one rather than the
-  -- same one: the account is what holds the costs, and an account stays in the
-  -- realm it was written in.
-  let shared : Budget := { id := ⟨← freshId⟩, name := b.name, note := b.note, closed := false }
-  let sharedAccount : Account :=
-    { id := ⟨← freshId⟩, name := b.name, kind := .equity, realm }
-  discard <| ctx.commit actor [.openBudget shared sharedAccount] (kind := "share") (realm := realm)
-  -- Your side of the bridge, in your own books.
-  let mirror ← mirrorOfPurse ctx b bridge actor
-  let mut moved := 0
-  for (t, _) in ← remaining ctx b Commodity.eur do
-    if (← reenter ctx t (·.account == old.id) mirror bridge sharedAccount realm actor).isSome then
-      moved := moved + 1
-  -- The old pot is empty now, and two budgets of one name would make "the Trip
-  -- budget" a question with two answers. What it recorded has moved, so it goes.
-  if (← remaining ctx b Commodity.eur).isEmpty then
-    discard <| ctx.commit actor [.deleteBudget b.id] (kind := "share")
-  return (shared, moved)
+def checkShareable (ctx : Ctx) (b : Budget) : IO Unit := do
+  let st ← ctx.state.get
+  let some bs := st.budget? b.id | throw <| IO.userError s!"no such budget: {b.id.val}"
+  if bs.realm != Realm.selfId then
+    throw <| IO.userError
+      s!"{Budget.shortName b} lives in a realm of its own, the way shared budgets used to; \
+         'resources budget migrate-views' brings it back into your books first"
+  if let some there := roomOf? st bs then
+    throw <| IO.userError s!"{Budget.shortName b} is already shown to the realm {there.val}"
+  if (st.account? bs.account).isNone then
+    throw <| IO.userError s!"{Budget.shortName b} has no account of its own"
+
+/--
+Shows a budget to a room: the people let into it can see its costs, say which
+were theirs, and be divided among.
+
+Nothing moves. The pot stays the account in your books it always was, and
+every cost stays the one entry you wrote — what changes is that the room is
+*shown* the pot (`showAccount`) and the budget (`showBudget`), and from then on
+reads each entry with a leg on it as `redact` leaves it: the pot's leg as
+written, every leg it may not see as a leg on the purse of whoever it belongs
+to. `Assets.Cash -50, Budget.Trip +50` reaches the room as `Purse.you -50,
+Budget.Trip +50`, which says that 50 went into the pot and who put it there,
+and nothing about which account of yours it left.
+
+The entries already there are written again, unchanged, in the same event, so
+that the commit tells the room its reading of each of them (`Ctx.roomParts`);
+everything written later is told the same way, because it is written the same
+way. One event, so the room either learns about the pot and everything in it at
+once or about none of it.
+
+Who the budget is divided among is shown keyed by each person's
+`State.personKey`, because `Party.selfId` means the reader: a participant
+recorded as you would otherwise be read in the room as whoever opens it.
+
+Returns how many entries the room was told about.
+-/
+def share (ctx : Ctx) (b : Budget) (room : RealmId) (actor : String) : IO Nat := do
+  checkShareable ctx b
+  let st ← ctx.state.get
+  let some bs := st.budget? b.id | throw <| IO.userError s!"no such budget: {b.id.val}"
+  let some pot := st.account? bs.account
+    | throw <| IO.userError s!"{Budget.shortName b} has no account of its own"
+  let shown : BudgetState :=
+    { bs with participants :=
+        bs.participants.map fun p => { p with owner := st.personKey p.owner } }
+  let entries := st.txnsSorted.filter fun t =>
+    t.state == .posted && t.postings.any (·.account == pot.id)
+  discard <| ctx.commitParts actor
+    ([(room, .showAccount room pot), (room, .showBudget room shown)] ++
+      entries.map fun t => (bs.realm, .putTransaction t)) "share"
+  return entries.length
 
 /-! ## What people said was theirs -/
 
 /-- Takes a cost of a budget, as this node's member. -/
 def claimCost (ctx : Ctx) (b : Budget) (txn : TxId) (actor : String) : IO BudgetState := do
-  discard <| ctx.commit actor [.claimCost b.id txn] (kind := "claim") (realm := ← realmOf ctx b)
+  discard <| ctx.commit actor [.claimCost b.id txn] (kind := "claim") (realm := ← decidedIn ctx b)
   let st ← ctx.state.get
   let some bs := st.budget? b.id | throw <| IO.userError "the budget is gone"
   return bs
@@ -666,28 +639,45 @@ def claimCost (ctx : Ctx) (b : Budget) (txn : TxId) (actor : String) : IO Budget
 def releaseCost (ctx : Ctx) (b : Budget) (txn : TxId) (member : MemberId) (actor : String) :
     IO BudgetState := do
   discard <| ctx.commit actor [.releaseCost b.id txn member] (kind := "claim")
-    (realm := ← realmOf ctx b)
+    (realm := ← decidedIn ctx b)
   let st ← ctx.state.get
   let some bs := st.budget? b.id | throw <| IO.userError "the budget is gone"
   return bs
 
 /--
-Settles what people said was theirs, by dividing each of those costs between
-them.
+Settles what people said was theirs.
 
-This is `splitTransaction` and nothing else: the cost's own leg in the budget is
-cut into equal shares and moved onto the purses of whoever took it, leaving the
-funding leg alone -- so the pot is left holding only what nobody claimed, and
-that is what the division by weights then divides.
+Two shapes, because there are two kinds of budget. One kept in your books and
+never shown to anybody divides each claimed cost in place: `splitTransaction`
+cuts the cost's leg in the pot into equal shares on the purses of whoever took
+it, leaving the funding leg alone, so the pot is left holding only what nobody
+claimed — and that is what the division by weights then divides.
 
-A member's purse in the budget's realm is their bridge: the one account there
-that is theirs. Costs already settled this way are skipped rather than refused,
-which is what makes closing a budget twice, or after somebody takes one more
-cost, the ordinary thing it should be.
+A budget shown to a room cannot do that, because a cost is an entry in your
+books and the room holds only a reading of it: cutting it there would be the
+room rewriting what it cannot see all of. So a shown budget settles with a *new*
+entry in the room (`Budget.claimSettlementOf`): the pot gives up what is left of
+each claimed cost, on legs carrying that cost's id, and the purses of whoever
+took it receive it in equal parts. The costs are left exactly as they were
+written, and every reader — the books that paid and the people who only read
+the room — folds the same entry.
+
+Costs already settled are skipped rather than refused, either way, which is what
+makes closing a budget twice, or after somebody takes one more cost, the
+ordinary thing it should be.
 -/
-def settleClaims (ctx : Ctx) (b : Budget) (actor : String) : IO (Array Transaction) := do
+def settleClaims (ctx : Ctx) (b : Budget) (actor : String)
+    (commodity : Commodity := Commodity.eur) : IO (Array Transaction) := do
   let st ← ctx.state.get
   let some bs := st.budget? b.id | throw <| IO.userError s!"no such budget: {b.id.val}"
+  if let some room := roomOf? st bs then
+    let id : TxId := ⟨← freshId⟩
+    match Budget.claimSettlementOf b st room commodity id (← Date.today) actor with
+    | .error e => throw <| IO.userError e
+    | .ok none => return #[]
+    | .ok (some t) =>
+      let changes ← ctx.commit actor [.putTransaction t] (kind := "claim") (realm := room)
+      return Change.written changes
   let realm ← realmOf ctx b
   let mut written : Array Transaction := #[]
   for txn in bs.claimed do
@@ -741,7 +731,7 @@ def close (ctx : Ctx) (b : Budget) (actor : String) (commodity : Commodity := Co
   -- What people said was theirs comes out of the pot first, each of those costs
   -- divided between whoever took it. What is left is what nobody claimed, and
   -- that is what the weights divide.
-  discard <| settleClaims ctx b actor
+  discard <| settleClaims ctx b actor commodity
   if !(← remaining ctx b commodity).isEmpty then
     discard <| targetsOf ctx b people
   let lbl ← labelOf ctx b
@@ -751,11 +741,12 @@ def close (ctx : Ctx) (b : Budget) (actor : String) (commodity : Commodity := Co
     | none => Date.today
   let txnId : TxId := ⟨← freshId⟩
   let ids ← freshClaimIds ctx b commodity people
+  let (people, hub) ← forRoom ctx b people hub
   let before ← ctx.state.get
   let changes ← ctx.commit actor
     [.closeBudget b.id (some people) commodity hub today txnId ids lbl.id]
     (kind := "allocate") (kinds := settlementKinds before ids (some txnId))
-    (realm := ← realmOf ctx b)
+    (realm := ← decidedIn ctx b)
   let written := Change.written changes
   return (written.find? (·.id == txnId), written.filter (·.id != txnId))
 
@@ -768,7 +759,7 @@ again — and until it is closed once more, what everybody was last told remains
 what they were last told.
 -/
 def reopen (ctx : Ctx) (b : Budget) (_actor : String) : IO Unit := do
-  discard <| ctx.commit "system" [.reopenBudget b.id] (realm := ← realmOf ctx b)
+  discard <| ctx.commit "system" [.reopenBudget b.id] (realm := ← decidedIn ctx b)
 
 /-- Deletes a budget's bookkeeping. The transactions it touched are left alone. -/
 def delete (ctx : Ctx) (b : Budget) : IO Unit := do

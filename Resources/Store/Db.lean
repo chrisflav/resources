@@ -1110,6 +1110,59 @@ ALTER TABLE account ADD COLUMN mirror_of TEXT;
 -- NULL is an entry from before this column existed, which is the same thing as
 -- an entry older than this binary's format and is treated that way.
 ALTER TABLE event ADD COLUMN format INTEGER;
+"),
+  (34, "
+-- A leg on an account this ledger does not keep.
+--
+-- Until a realm could be shown an account, every leg named a row of `account`,
+-- and the foreign key said so. A room's reading of an entry breaks that twice:
+-- a purse is an account read off its own id and written nowhere, and a pot a
+-- guest was shown lives in the books of whoever showed it. Both are legs the
+-- state holds and the projection refused, so `posting_all` is rebuilt without
+-- the reference -- the state decides what a leg may name, and the table only
+-- writes down what was decided. Nothing references `posting_all`, and the view
+-- over it is made again exactly as it was.
+DROP VIEW posting;
+
+CREATE TABLE posting_rebuild AS SELECT * FROM posting_all;
+
+DROP TABLE posting_all;
+
+CREATE TABLE posting_all (
+  txn_id TEXT NOT NULL REFERENCES txn(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  account_id TEXT NOT NULL,
+  minor INTEGER NOT NULL, commodity TEXT NOT NULL,
+  party_id TEXT, note TEXT, origin TEXT, tag TEXT,
+  PRIMARY KEY (txn_id, idx));
+
+INSERT INTO posting_all (txn_id, idx, account_id, minor, commodity, party_id, note, origin, tag)
+  SELECT txn_id, idx, account_id, minor, commodity, party_id, note, origin, tag
+  FROM posting_rebuild;
+
+DROP TABLE posting_rebuild;
+
+CREATE INDEX posting_account ON posting_all(account_id, commodity);
+CREATE INDEX posting_txn ON posting_all(txn_id);
+CREATE INDEX posting_origin ON posting_all(origin);
+CREATE INDEX posting_tag ON posting_all(tag);
+
+CREATE VIEW posting AS
+  SELECT p.txn_id, p.idx, p.account_id, p.minor, p.commodity,
+         p.party_id, p.note, p.origin, p.tag
+  FROM posting_all p JOIN txn t ON t.id = p.txn_id
+  WHERE t.state = 'posted';
+
+-- What a realm was shown: the room's copy of an account it does not own, as
+-- the state carries it in `Realm.accounts`. The record is kept whole, as the
+-- JSON the state's own `Account` is, because it is a copy of somebody else's
+-- row and not a row of this ledger's -- it has no business in `account`, whose
+-- names are unique per realm and whose owners have to be parties here.
+CREATE TABLE realm_account (
+  realm_id TEXT NOT NULL REFERENCES realm(id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL,
+  record TEXT NOT NULL,
+  PRIMARY KEY (realm_id, account_id));
 ")
 ]
 

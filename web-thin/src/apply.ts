@@ -1231,6 +1231,21 @@ function checkBudget(s: State, author: string, realm: string, b: BudgetState): v
 }
 
 /**
+ * Checks that this author may *divide* a budget from the realm the part names
+ * (`Apply.checkDivision`): the rule above, or the budget was shown to this realm
+ * and the author administers it. Dividing, squaring up, closing and reopening
+ * all write new entries and never rewrite a cost, so a room shown a budget is
+ * where they are decided. The budget's own record stays the keeping realm's.
+ */
+function checkDivision(s: State, author: string, realm: string, b: BudgetState): void {
+  if (b.realm === realm) return checkBudget(s, author, realm, b)
+  if (!budgetVisible(s, realm, b)) throw new Error(`${shortName(b.budget)} is not in this realm`)
+  if (!canAdminister(s, author, realm)) {
+    throw new Error(`only an admin of this realm may decide about ${shortName(b.budget)}`)
+  }
+}
+
+/**
  * Records the label a budget's claims are being raised under.
  *
  * `openBudget` pins it when the ledger already has a label of the budget's
@@ -1277,7 +1292,12 @@ function squareUp(
   claimIds: readonly string[],
   label: string,
 ): [State, Change[]] {
-  return writeAll(s, author, realm, settlementOf(b.budget, s, c, hub, due, claimIds, label, author))
+  return writeAll(
+    s,
+    author,
+    realm,
+    settlementOf(b.budget, s, realm, c, hub, due, claimIds, label, author),
+  )
 }
 
 /** Divides what a budget holds and asks for what that leaves people owing. */
@@ -2019,7 +2039,7 @@ function run(s: State, author: string, realm: string, op: Op): [State, Change[]]
 
     case 'contribute': {
       const bs = budgetOf(s, op.budget)
-      checkBudget(s, author, realm, bs)
+      checkDivision(s, author, realm, bs)
       if (bs.budget.closed) {
         throw new Error(`${shortName(bs.budget)} is closed; reopen it to add costs`)
       }
@@ -2034,7 +2054,7 @@ function run(s: State, author: string, realm: string, op: Op): [State, Change[]]
 
     case 'allocate': {
       const bs = budgetOf(s, op.budget)
-      checkBudget(s, author, realm, bs)
+      checkDivision(s, author, realm, bs)
       const [st, changes] = divideUp(
         s,
         author,
@@ -2054,7 +2074,7 @@ function run(s: State, author: string, realm: string, op: Op): [State, Change[]]
 
     case 'settle': {
       const bs = budgetOf(s, op.budget)
-      checkBudget(s, author, realm, bs)
+      checkDivision(s, author, realm, bs)
       const [st, changes] = squareUp(
         s,
         author,
@@ -2072,7 +2092,7 @@ function run(s: State, author: string, realm: string, op: Op): [State, Change[]]
 
     case 'closeBudget': {
       const bs = budgetOf(s, op.budget)
-      checkBudget(s, author, realm, bs)
+      checkDivision(s, author, realm, bs)
       if (bs.budget.closed) throw new Error(`${shortName(bs.budget)} is already closed`)
       const people = op.among ?? bs.participants
       if (people.length === 0) {
@@ -2125,7 +2145,7 @@ function run(s: State, author: string, realm: string, op: Op): [State, Change[]]
 
     case 'reopenBudget': {
       const bs = budgetOf(s, op.budget)
-      checkBudget(s, author, realm, bs)
+      checkDivision(s, author, realm, bs)
       if (!bs.budget.closed) throw new Error(`${shortName(bs.budget)} is already open`)
       // Nothing that was decided is undone.
       const opened: BudgetState = { ...bs, budget: { ...bs.budget, closed: false } }

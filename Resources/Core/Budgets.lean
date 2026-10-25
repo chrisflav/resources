@@ -58,8 +58,58 @@ realm acquired post rights on the impostor.
 -/
 def account? (b : Budget) (s : State) : Option Account :=
   match s.budget? b.id with
-  | some bs => s.account? bs.account
+  | some bs => s.reads? bs.account
   | none => none
+
+/-! ## A budget read from a room
+
+A budget kept in somebody's own books can be shown to a room, and then the
+people in it read the same pot from a different state: the host holds every
+cost in full, a guest holds the room's reading of each, in which a purse stands
+for the money it came out of. Everything below is asked of both, so it has to
+be asked in words both can answer — an account through `reads?`, which finds a
+pot a guest only knows from what the room was shown and a purse nobody wrote
+down, and a person through `State.personKey`, which names them the same way in
+every room.
+-/
+
+/--
+Whether a part of this realm is speaking about the budget from a room it was
+shown, rather than from the realm that keeps it.
+
+That is the case where the readers of the part hold different readings of the
+same costs, so what the part computes has to come out the same from all of
+them: shares land on purses, people are told apart by their keys, and the
+claims are planned in an order no reader's names can change.
+-/
+def inRoom (b : Budget) (s : State) (realm : RealmId) : Bool :=
+  match s.budget? b.id with
+  | some bs => bs.realm != realm
+  | none => false
+
+/-- A person's purse in a room: the account the room's reading of their money lives in. -/
+def roomPurse (s : State) (realm : RealmId) (owner : PartyId) : AccountId :=
+  ({ realm, accounts := [] } : View).purse (s.personKey owner)
+
+/--
+Whether two parties are one person, to this reader.
+
+The same party, or two that name the same member: the owner of a ledger is
+`Party.selfId` on their own bank account and their member key on a purse
+somebody else's room wrote, and both are them.
+-/
+def samePerson (s : State) (a b : PartyId) : Bool := a == b || s.personKey a == s.personKey b
+
+/--
+The tag a claim's settlement puts on the shares it hands out.
+
+A cost somebody took is borne by whoever took it, and that is decided before the
+weights divide what nobody took. A division tops everybody up to their share of
+the pot, so a share that was a claim has to be left out of what they were
+already given — or taking a cost would lower your part of everything else by
+what you took.
+-/
+def claimedTag : String := "claimed"
 
 /-! ## Order -/
 
@@ -89,7 +139,7 @@ private def pickMax {α : Type} (xs : List α) (score : α → Nat) : Option α 
 /-- Everything a budget is made of: its costs and the divisions of them. -/
 def entries (b : Budget) (s : State) : List Transaction :=
   (s.ledger.filter fun t => t.postings.any fun p =>
-    match s.account? p.account with
+    match s.reads? p.account with
     | some a => Account.isUnder a.name b.name
     | none => false).mergeSort olderFirst
 
@@ -142,7 +192,8 @@ def dividedTo (b : Budget) (s : State) (owner : PartyId)
     ((touching s acc.id).map fun t =>
       (t.postings.filterMap fun p =>
         if p.account != acc.id && p.amount.minor > 0 && p.amount.commodity.code == c.code
-            && (s.account? p.account).map (·.owner) == some owner
+            && p.tag != some claimedTag
+            && ((s.reads? p.account).map (fun a => samePerson s a.owner owner)).getD false
         then some p.amount.minor else none).sum).sum
 
 /--
@@ -218,10 +269,10 @@ def allocationLines (b : Budget) (s : State) (owner : PartyId) : List (String ×
   match b.account? s with
   | none => []
   | some acc =>
-    let theirs := (s.accountsSorted.filter fun a => a.owner == owner).map (·.id)
+    let theirs (id : AccountId) : Bool := ((s.reads? id).map (·.owner == owner)).getD false
     (entries b s).flatMap fun t =>
       t.postings.filterMap fun p =>
-        if theirs.contains p.account && p.account != acc.id && p.amount.minor > 0
+        if theirs p.account && p.account != acc.id && p.amount.minor > 0
         then some (p.note.getD (describe t), p.amount) else none
 
 /--
@@ -233,14 +284,15 @@ their whole share as though they had contributed nothing. Amounts come back
 negative, because that is the direction they run on the invoice.
 -/
 def fundedLines (b : Budget) (s : State) (owner : PartyId) : List (String × Amount) :=
-  let theirs := (s.accountsSorted.filter fun a => a.owner == owner && a.holdsMoney).map (·.id)
+  let theirs (id : AccountId) : Bool :=
+    ((s.reads? id).map (fun a => a.owner == owner && a.holdsMoney)).getD false
   (costs b s).flatMap fun t =>
     t.commodityCodes.eraseDups.filterMap fun code =>
       -- Only the negative side. A cost somebody paid for out of their own purse,
       -- and booked already divided, has their share on that same purse — and
       -- their share is not something they put in.
       let funded := (t.postings.filterMap fun p =>
-        if theirs.contains p.account && p.amount.commodity.code == code && p.amount.minor < 0
+        if theirs p.account && p.amount.commodity.code == code && p.amount.minor < 0
         then some p.amount.minor else none).sum
       if funded < 0 then some (describe t, (⟨Commodity.ofCode code, funded⟩ : Amount)) else none
 
@@ -268,7 +320,7 @@ def standings (b : Budget) (s : State) (c : Commodity := Commodity.eur) : List S
     for t in touching s acc.id do
       for p in t.postings do
         if p.account != acc.id && p.amount.commodity.code == c.code then
-          if let some a := s.account? p.account then
+          if let some a := s.reads? p.account then
             rows := match rows.find? (fun x => x.1 == a.owner) with
               | some _ =>
                 rows.map fun x => if x.1 == a.owner then (x.1, x.2 + p.amount.minor) else x
@@ -407,6 +459,24 @@ def targetsOf (s : State) (realm : RealmId) (among : List Participant) :
   return out
 
 /--
+Where each participant's share lands when the budget is divided from a room:
+their purse there, whatever account they named.
+
+A participant's account is a name in somebody's books, and a room reads nobody's
+books: a share booked to the host's `Expenses.Trip.Mine` would be a leg the
+guests are shown as a purse, and a share booked to a purse is a leg everybody is
+shown as itself. The purse is also the one account every reader can name for a
+person without having been told anything — so the division every reader
+computes from the part is the same division. One row per person, as everywhere.
+-/
+def roomTargets (s : State) (realm : RealmId) (among : List Participant) :
+    Except String (List AccountId) := do
+  let keys := among.map (s.personKey ·.owner)
+  if keys.eraseDups.length != keys.length then
+    throw "somebody appears twice; give each person one share"
+  return among.map (roomPurse s realm ·.owner)
+
+/--
 The transaction that divides what the budget holds among the participants, or
 nothing when there is nothing left to divide.
 
@@ -427,7 +497,7 @@ def divisionOf (b : Budget) (s : State) (realm : RealmId) (among : List Particip
   let some acc := b.account? s | throw s!"{b.shortName} has no account of its own"
   let pending := remaining b s c
   if pending.isEmpty then return none
-  let targets ← targetsOf s realm among
+  let targets ← if inRoom b s realm then roomTargets s realm among else targetsOf s realm among
   -- What each person is *supposed* to end up with, less what they have already
   -- been given. Dividing the remainder by the weights would be right only if
   -- every earlier division had covered everybody in proportion — which is false
@@ -523,31 +593,61 @@ shortest plan. The shortest plan will cheerfully tell two people who never dealt
 with each other to pay one another; a group usually wants the other thing.
 
 Returns only what changed, so running it twice returns nothing the second time.
+
+Squared up from a room (`inRoom`), the readers of the part hold different
+readings of the costs and different names for the people in them, and the plan
+has to come out the same for all of them. So everybody is a `personKey` there:
+the positions are keyed by it and taken in its order rather than by name, a
+claim lands on the purse it names, and what the claim says is read off the
+member's own name, which every room was told alike.
 -/
-def settlementOf (b : Budget) (s : State) (c : Commodity) (hub : Option PartyId) (due : Date)
-    (claimIds : List TxId) (label : LabelId) (actor : String) :
-    Except String (List Transaction) := do
+def settlementOf (b : Budget) (s : State) (realm : RealmId) (c : Commodity)
+    (hub : Option PartyId) (due : Date) (claimIds : List TxId) (label : LabelId)
+    (actor : String) : Except String (List Transaction) := do
   let held := balance b s c
   if held.minor != 0 then
     throw s!"{b.shortName} still holds {held.render} undivided; allocate it before settling"
   let stand := standings b s c
   if stand.isEmpty then return []
+  let room := inRoom b s realm
   let accounts := s.accountsSorted.toArray
+  let keyOf (owner : PartyId) : String := (s.personKey owner).val
   -- What is already true, and what is merely still being asked.
   let mut fixed : List Transaction := []
   let mut asking : List Transaction := []
   for t in claimsLabelled s label do
     if t.state != .pending || spokenFor s t then fixed := fixed ++ [t]
     else asking := asking ++ [t]
-  let toPlan := Settle.residual (stand.map Standing.position)
-    (fixed.filterMap (Pendings.transferOf accounts))
+  let transferIn (t : Transaction) : Option Settle.Transfer := do
+    let to ← s.reads? (← Pendings.receiver? t)
+    let from_ ← s.reads? (← Pendings.payer? t)
+    pure { from_ := keyOf from_.owner, to := keyOf to.owner, minor := (Pendings.amount t).minor }
+  let positions : List Settle.Position :=
+    if !room then stand.map Standing.position
+    else
+      let keyed := stand.foldl (fun (acc : List Settle.Position) x =>
+        let who := keyOf x.owner
+        match acc.find? (·.who == who) with
+        | some _ => acc.map fun q =>
+            if q.who == who then { q with minor := q.minor + x.amount.minor } else q
+        | none => acc ++ [{ who, minor := x.amount.minor }]) []
+      keyed.mergeSort (fun x y => x.who ≤ y.who)
+  let toPlan := Settle.residual positions
+    (if room then fixed.filterMap transferIn else fixed.filterMap (Pendings.transferOf accounts))
   let plan := match hub with
-    | some h => Settle.star h.val toPlan
+    | some h => Settle.star (if room then keyOf h else h.val) toPlan
     | none => Settle.greedy toPlan
   let checked ← Settle.validate toPlan plan
   let nameOf (id : String) : String :=
-    ((stand.find? fun x => x.owner.val == id).map (·.name)).getD id
-  let ownerOf (a : AccountId) : Option String := (s.account? a).map (·.owner.val)
+    if room then
+      match s.members[id]? with
+      | some m => m.name
+      | none => ((s.party? ⟨id⟩).map (·.name)).getD id
+    else ((stand.find? fun x => x.owner.val == id).map (·.name)).getD id
+  let ownerOf (a : AccountId) : Option String :=
+    if room then (s.reads? a).map (keyOf ·.owner) else (s.account? a).map (·.owner.val)
+  let accountFor (who : String) : Except String AccountId :=
+    if room then .ok (roomPurse s realm ⟨who⟩) else settlementAccount b s ⟨who⟩ c
   -- A claim between the same two people is the same request, so it keeps its
   -- id: an invoice raised against it later, and the audit trail behind it, go
   -- on pointing at the thing they were about.
@@ -571,8 +671,8 @@ def settlementOf (b : Budget) (s : State) (c : Commodity) (hub : Option PartyId)
       | .error e => throw s!"revising a claim would not balance: {e}"
       | .ok bt => out := out ++ [bt.val]
     | none =>
-      let payer ← settlementAccount b s ⟨t.from_⟩ c
-      let receiver ← settlementAccount b s ⟨t.to⟩ c
+      let payer ← accountFor t.from_
+      let receiver ← accountFor t.to
       if payer == receiver then
         throw "a claim between one account and itself asks for nothing"
       let some id := ids.head?
@@ -593,6 +693,46 @@ def settlementOf (b : Budget) (s : State) (c : Commodity) (hub : Option PartyId)
   for x in spare do
     out := out ++ [{ x with state := .void }]
   return out
+
+/--
+The entry that settles what people said was theirs, from a room: the pot hands
+each cost somebody took to the purses of whoever took it.
+
+A new entry and never a rewrite of the cost. The cost is a fact in the books
+that paid for it, and the room only ever holds a reading of it; dividing it in
+place would be the room rewriting an entry it cannot see all of, and every
+reader would end up holding a different cost. So the pot gives up what is left
+of each claimed cost — one leg per cost, tagged `allocation` and carrying the
+cost's id, exactly as a division's legs are, which is what `remaining` reads —
+and the claimants take it in equal parts on their purses, tagged `claimedTag`
+so a division by the weights afterwards tops nobody up for it.
+
+Costs nobody took, and costs already settled, are left alone, so running this
+twice writes nothing the second time.
+-/
+def claimSettlementOf (b : Budget) (s : State) (realm : RealmId) (c : Commodity) (id : TxId)
+    (date : Date) (actor : String) : Except String (Option Transaction) := do
+  let some bs := s.budget? b.id | throw s!"no such budget: {b.id.val}"
+  let some acc := b.account? s | throw s!"{b.shortName} has no account of its own"
+  let mut postings : List Posting := []
+  for (t, held) in remaining b s c do
+    let takers := bs.claimantsOf t.id
+    if takers.isEmpty || held == 0 then continue
+    for (m, part) in takers.zip (splitParts held takers.length) do
+      if part != 0 then
+        postings := postings ++
+          [{ account := roomPurse s realm ⟨m.val⟩, amount := ⟨c, part⟩, note := some (describe t)
+             tag := some claimedTag }]
+    postings := postings ++
+      [{ account := acc.id, amount := ⟨c, -held⟩, note := some (describe t)
+         tag := some "allocation", origin := some t.id.val }]
+  if postings.isEmpty then return none
+  let settled : Transaction :=
+    { id, date, payee := none, narration := s!"what was taken of {b.shortName}"
+      postings, source := .manual actor }
+  match settled.validate with
+  | .error e => throw s!"settling what was taken would not balance: {e}"
+  | .ok bt => return some bt.val
 
 /-! ## Invoicing what was divided -/
 
@@ -645,8 +785,8 @@ def invoicesFor (b : Budget) (s : State) (payment : PaymentRequest) (issued due 
       if !keep.contains claim.id.val then continue
     let some recvId := Pendings.receiver? claim | continue
     let some payId := Pendings.payer? claim | continue
-    let some recv := s.account? recvId | continue
-    let some payer := s.account? payId | continue
+    let some recv := s.reads? recvId | continue
+    let some payer := s.reads? payId | continue
     -- Somebody else's claim on somebody else. Theirs to chase, not yours.
     if !recv.mine then continue
     let lines := linesFor b s payer.owner

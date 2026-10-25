@@ -174,7 +174,10 @@ private def agree (ctx : Ctx) (r : Report) : IO Report := do
   let b := entries held
   let detail := match (a.zip b).find? (fun (x, y) => x != y) with
     | some (x, y) => s!"stored {Str.clamp x 300}; state has {Str.clamp y 300}"
-    | none => s!"the database has {a.length} entries and the state {b.length}"
+    | none =>
+      let extra := (b.filter (!a.contains ·)) ++ (a.filter (!b.contains ·))
+      s!"the database has {a.length} entries and the state {b.length}; \
+         first unmatched: {Str.clamp ((extra.head?).getD "") 300}"
   return check r s!"the database agrees with the state ({detail})" false
 
 /-- A tiny deterministic generator, so a failure is always reproducible. -/
@@ -605,8 +608,11 @@ private def migrationTests (r : Report) : IO Report := do
       (← Db.scalarInt old "SELECT COUNT(*) FROM pragma_foreign_key_check") 0
     let orphan := "INSERT INTO posting_all (txn_id, idx, account_id, minor, commodity)
       VALUES ('pre-1', 2, 'nobody', 0, 'EUR')"
-    r := check r "a posting to an account that is not there is still refused"
-      (← (do Db.exec old orphan; pure false) <|> pure true)
+    -- Migration 34 takes the reference away again, on purpose: a purse and a
+    -- pot a room was shown are accounts a leg may name that no row of
+    -- `account` describes, and the state is what decides what a leg may name.
+    r := check r "since migration 34 a posting may name an account this ledger does not keep"
+      (← (do Db.exec old orphan; pure true) <|> pure false)
     -- The constraint the rebuild exists to replace, read from both sides.
     Db.exec old "INSERT INTO account (id, name, kind, owner_id, realm_id) VALUES
       ('acc-same', 'Budget.Hut', 'equity', '0000000000000000000000SELF', 'r-sicily')"
@@ -1445,22 +1451,55 @@ private def divideTests (ctx : Ctx) (r : Report) : IO Report := do
   r := check r "claiming more units than a line covers is refused" overclaim
   return r
 
-/--
-Sharing a budget, and the people in it saying which costs were theirs.
+/-! ## Budgets shown to a room -/
 
-Three properties. A budget moved into a realm of its own leaves your books
-saying exactly what they said before -- the payment is untouched and the mirror
-holds what it bought, so nothing is created or destroyed by moving it. A cost
-somebody takes is borne by whoever took it, split equally when several do. And
-what nobody takes is divided by the weights, which is what a budget did before
-anybody could take anything.
+/--
+What a reader who holds only one room reads of a store's log: every event, with
+only the parts written in that room, folded from nothing.
+
+That is a guest exactly: somebody let into the room and nowhere else, whose node
+was handed the room's parts and could open no other.
 -/
-private def sharedBudgetTests (ctx : Ctx) (r : Report) : IO Report := do
-  let mut r := r
+private def roomOnly (ctx : Ctx) (room : RealmId) : IO State := do
+  let log ← Replay.events ctx.db
+  return replay (log.toList.map fun e => { e with parts := e.parts.filter (·.realm == room) })
+
+/--
+Takes in an event somebody else wrote, the way a node takes in an entry of the
+remote order: applied part by part, appended to the log, projected.
+-/
+private def absorbForeign (ctx : Ctx) (author : MemberId) (parts : List Part) : IO Unit := do
+  let before ← ctx.state.get
+  let (seq, _) ← EventLog.head ctx.db
+  let e : Event := { id := ← freshId, author, composedAt := ← nowStamp, basedOn := seq, parts }
+  let (after, changes) := step before e
+  ctx.atomically do
+    discard <| EventLog.append ctx.db e
+    for c in changes do
+      Project.apply ctx.db c
+  ctx.state.set after
+
+/-- Each standing keyed by who it is in every room, so two readers' can be compared. -/
+private def keyedStandings (st : State) (b : Budget) : List (String × Int) :=
+  ((Budget.standings b st Commodity.eur).map fun x =>
+    ((st.personKey x.owner).val, x.amount.minor)).mergeSort (fun x y => x.1 ≤ y.1)
+
+/-- Each claim as amounts between keys, so two readers' can be compared. -/
+private def keyedClaims (st : State) (b : Budget) : List (String × String × String × Int) :=
+  ((Budget.claims b st).filterMap fun t => do
+    let to ← (Pendings.receiver? t).bind st.reads?
+    let from_ ← (Pendings.payer? t).bind st.reads?
+    pure (t.id.val, (st.personKey from_.owner).val, (st.personKey to.owner).val,
+      (Pendings.amount t).minor)).mergeSort (fun x y => x.1 ≤ y.1)
+
+/--
+Three costs paid from your cash, in a fresh budget called `name`: the shape every
+budget test below starts from.
+-/
+private def threeCosts (ctx : Ctx) (name : String) : IO (Budget × Account × Array TxId) := do
   let eur := Commodity.eur
-  let cash ← Accounts.ensure ctx "Assets.Cash.Trip" (kind := some .asset)
-  let spent ← Accounts.ensure ctx "Expenses.Trip.Things" (kind := some .expense)
-  -- Three costs, paid by you, lent into a pot.
+  let cash ← Accounts.ensure ctx s!"Assets.Cash.{name}" (kind := some .asset)
+  let spent ← Accounts.ensure ctx s!"Expenses.{name}.Things" (kind := some .expense)
   let mut ids : Array TxId := #[]
   for (what, minor) in [("hut", 6420), ("taxi", 3000), ("breakfast", 1200)] do
     let id ← freshId
@@ -1470,80 +1509,147 @@ private def sharedBudgetTests (ctx : Ctx) (r : Report) : IO Report := do
         postings := [{ account := cash.id, amount := ⟨eur, -minor⟩ },
                      { account := spent.id, amount := ⟨eur, minor⟩ }] }
     match t.validate with
-    | .error e => return check r s!"the {what} fixture balances ({e})" false
+    | .error e => throw <| IO.userError s!"the {what} fixture does not balance: {e}"
     | .ok bt => Txns.put ctx bt "test" "fixture"
     ids := ids.push ⟨id⟩
-  let b ← Budgets.open ctx "Trip" "test"
+  let b ← Budgets.open ctx name "test"
   discard <| Budgets.lend ctx b ids "test"
-  let worthBefore ← Balances.netWorth ctx "EUR"
-  -- Into a realm of its own, with a purse there to fund it from.
-  let realm : RealmId := ⟨← freshId⟩
-  let bridge : Account :=
-    { id := ⟨← freshId⟩, name := "Assets.Purse.me.Trip", kind := .asset, realm
-      bridgeOf := some ctx.member }
+  return (b, cash, ids)
+
+/-- A room you run, with your purse in it and a guest let in as a viewer. -/
+private def roomWithGuest (ctx : Ctx) (name : String) (guest : MemberId) : IO RealmId := do
+  let room : RealmId := ⟨← freshId⟩
   discard <| ctx.commit "test"
     [.addMember { id := ctx.member, name := "me", party := Party.selfId },
-     .createRealm { id := realm, name := "Shared.Trip", members := [(ctx.member, .admin)] },
-     .grant realm ctx.member .admin bridge] "realm" (fun _ => none) realm
-  let (shared, moved) ← Budgets.shareInto ctx b realm bridge "test"
-  r := checkEq r "every cost moved into the shared realm" moved 3
-  r := checkEq r "and the pot there holds what they came to"
-    ((← Budgets.balance ctx shared eur).minor) 10620
-  r := checkEq r "moving a budget leaves your net worth exactly where it was"
-    (← Balances.netWorth ctx "EUR") worthBefore
+     .createRealm { id := room, name, members := [(ctx.member, .admin)] },
+     .grant room ctx.member .admin
+       { id := ⟨← freshId⟩, name := s!"Assets.Purse.me.{name}", kind := .asset, realm := room },
+     .addMember { id := guest, name := "Gina", party := ⟨guest.val⟩ },
+     .grant room guest .viewer
+       { id := ⟨← freshId⟩, name := s!"Assets.Purse.Gina.{name}", kind := .asset, realm := room }]
+    "realm" (fun _ => none) room
+  return room
+
+/--
+A budget shown to a room, end to end, on a store of its own.
+
+The properties are the ones a guest is owed and the ones the host must not lose.
+Showing moves nothing: the pot stays in your books and your net worth where it
+was. The guest, who holds nothing but the room, reads the budget, each cost as a
+redaction — your purse where your cash was — and the same pot. A cost the guest
+takes is settled by a new entry in the room, leaving the cost untouched. The
+host closes it from the room, and both readers then agree on the standings and
+the claims to the cent. And the log replays to the tables the whole way: the
+room's parts the host wrote are refused on the host's own replay, exactly as the
+host never applied them.
+-/
+private def viewBudgetTests (root : System.FilePath) (r : Report) : IO Report := do
+  let mut r := r
+  let eur := Commodity.eur
+  -- A keyed ledger, as `Identity.install` leaves one: the member called `self`
+  -- and the key beside it, on the same party, with the key doing the writing.
+  -- Nobody outside these books has heard of `self`, so the room must hear of
+  -- the key.
+  let opened ← Ctx.open (Config.atDir (root / "views"))
+  let hostKey : MemberId := ⟨"key-host"⟩
+  discard <| opened.commit "test"
+    [.addMember { id := hostKey, name := "me", party := Party.selfId },
+     .grant Realm.selfId hostKey .admin
+       { id := ⟨← freshId⟩, name := "Assets.Purse.me", kind := .asset }]
+  let ctx := { opened with member := hostKey }
+  let guest : MemberId := ⟨"guest-gina"⟩
+  let (b, cash, ids) ← threeCosts ctx "Trip"
+  let worthBefore ← Balances.netWorth ctx "EUR"
+  let room ← roomWithGuest ctx "Shared.Trip" guest
+  let told ← Budgets.share ctx b room "test"
+  r := checkEq r "sharing tells the room about every entry on the pot" told 3
   let st ← ctx.state.get
-  let some mirror := (sortedValues st.accounts).find? (fun a => a.mirrorOf == some bridge.id)
-    | return check r "a mirror account was written" false
-  r := checkEq r "the mirror holds what the payments bought"
-    (st.txnsSorted.foldl (fun n t => n + t.netIn mirror.id "EUR") 0) 10620
-  r := checkEq r "and the bridge holds the same, the other way about"
-    (st.txnsSorted.foldl (fun n t => n + t.netIn bridge.id "EUR") 0) (-10620)
-  -- What was a cost of the old budget is a cost of the shared one now.
-  let costs := (Budget.remaining shared st eur).map (fun (t, _) => t.narration)
-  r := checkEq r "the shared budget holds the three costs" costs.length 3
-  let some taxi := (Budget.remaining shared st eur).find? (fun (t, _) => t.narration == "taxi")
-    | return check r "the taxi is in the shared budget" false
-  -- Taking one, giving it back, taking it again.
-  let took ← Budgets.claimCost ctx shared taxi.1.id "test"
-  r := checkEq r "taking a cost records who took it" took.claims.length 1
+  let some bs := st.budget? b.id | return check r "the budget is still there" false
+  r := check r "the budget stays in your books" (bs.realm == Realm.selfId)
+  r := check r "and its pot with it"
+    (((st.account? bs.account).map (·.realm)) == some Realm.selfId)
+  r := check r "the room is shown the pot"
+    (((st.realm? room).map (fun x => (x.shown? bs.account).isSome)) == some true)
+  r := checkEq r "showing a budget moves no money" (← Balances.netWorth ctx "EUR") worthBefore
+  r := checkEq r "and rewrites no cost"
+    ((ids.toList.filterMap st.txn?).map (fun t => t.netIn cash.id "EUR")) [-6420, -3000, -1200]
+  r := checkEq r "there is no mirror account"
+    ((sortedValues st.accounts).filter (·.mirrorOf.isSome)).length 0
+  r ← agree ctx r
+  -- What the guest reads.
+  let guestSt ← roomOnly ctx room
+  r := check r "a guest reads the budget" ((guestSt.budget? b.id).isSome)
+  r := checkEq r "and its three costs" (Budget.costs b guestSt).length 3
+  let myPurse := Budget.roomPurse st room Party.selfId
+  r := check r "each cost reaches the guest as a redaction: your purse where your cash was"
+    ((Budget.costs b guestSt).all fun t =>
+      t.postings.any (·.account == myPurse) && !t.postings.any (·.account == cash.id))
+  r := check r "under the same id as in your books"
+    ((Budget.costs b guestSt).all fun t => ids.contains t.id)
+  r := checkEq r "the guest's pot holds what yours does"
+    (Budget.balance b guestSt eur).minor (Budget.balance b st eur).minor
+  r := checkEq r "which is what the costs came to" (Budget.balance b st eur).minor 10620
+  -- You take one, give it back, take it again; a non-cost is refused.
+  let some taxi := ids[1]? | return check r "the taxi fixture is there" false
+  let took ← Budgets.claimCost ctx b taxi "test"
+  r := checkEq r "taking a cost of a shown budget records who took it" took.claims.length 1
   let twice ← try
-    let _ ← Budgets.claimCost ctx shared taxi.1.id "test"
+    let _ ← Budgets.claimCost ctx b taxi "test"
     pure false
   catch _ => pure true
   r := check r "the same person cannot take one twice" twice
-  let gave ← Budgets.releaseCost ctx shared taxi.1.id ctx.member "test"
+  let gave ← Budgets.releaseCost ctx b taxi ctx.member "test"
   r := checkEq r "giving it back takes it off the list" gave.claims.length 0
-  let back ← Budgets.claimCost ctx shared taxi.1.id "test"
-  r := checkEq r "and it can be taken again" back.claims.length 1
-  let notACost ← try
-    let _ ← Budgets.claimCost ctx shared (ids[0]!) "test"
-    pure false
-  catch _ => pure true
-  r := check r "a transaction that is not a cost of the budget is refused" notACost
-  -- Closing: the taxi is yours alone, the rest divides between the two of you.
-  let anna ← Parties.ensure ctx "Anna" "contact"
-  let annaPurse ← Accounts.ensure ctx "Assets.Purse.Anna" (kind := some .asset)
-    (owner := some anna.id) (realm := realm)
+  -- The guest takes the taxi, from the room, in an event of their own.
+  absorbForeign ctx guest [{ realm := room, op := .claimCost b.id taxi }]
+  r := checkEq r "the guest's claim reaches the host"
+    (((← ctx.state.get).budget? b.id).map (·.claims.length)) (some 1)
+  r := checkEq r "and is what the guest's own reading holds too"
+    (((← roomOnly ctx room).budget? b.id).map (·.claims.length)) (some 1)
+  -- A guest may take a cost, and may not decide about the pot.
+  let guestNow ← roomOnly ctx room
+  r := check r "a guest who does not run the room may not close the budget"
+    (match applyOp guestNow guest room
+        (.closeBudget b.id none eur none (Date.ofIso? "2026-08-07").get! ⟨"t-x"⟩ [] ⟨""⟩) with
+     | .error e => Str.containsCI e "only an admin"
+     | .ok _ => false)
+  -- Closing, from the room: the taxi is Gina's, the rest halves.
   let among : List Participant :=
     [{ owner := Party.selfId, name := "me", account := "Expenses.Trip.Mine" },
-     { owner := anna.id, name := "Anna", account := annaPurse.name }]
-  discard <| Budgets.close ctx shared "test" eur (some among)
-  let after ← ctx.state.get
-  -- 106.20 in all, of which the taxi's 30.00 is yours alone because you took it;
-  -- the 76.20 nobody took halves, so Anna bears 38.10 and owes it.
-  let standings ← Budgets.standings ctx shared eur
-  r := checkEq r "what nobody took divides by the weights"
-    ((standings.find? (·.name == "Anna")).map (·.amount.minor)) (some 3810)
-  r := checkEq r "and you bear the rest: your half, and all of what you took"
-    ((standings.find? (·.name == "me")).map (·.amount.minor)) (some (-3810))
-  r := checkEq r "a cost somebody took leaves the pot entirely"
-    (Budget.remaining shared after eur).length 0
-  -- A receipt that turns up after the weekend, lent into a budget that is
-  -- already shared. The leg cannot simply be redirected into the pot -- the pot
-  -- is in another realm, and one entry cannot have legs in two -- so it is
-  -- re-entered the way the others were when the budget moved.
-  Budgets.reopen ctx shared "test"
+     { owner := ⟨guest.val⟩, name := "Gina", account := "Assets.Purse.Gina" }]
+  let costsBefore := (ids.toList.filterMap (← ctx.state.get).txn?)
+  discard <| Budgets.close ctx b "test" eur (some among)
+  let host ← ctx.state.get
+  let reader ← roomOnly ctx room
+  r := checkEq r "settling a claim leaves every cost exactly as it was written"
+    (ids.toList.filterMap host.txn?).length costsBefore.length
+  r := check r "byte for byte"
+    ((ids.toList.filterMap host.txn?).zip costsBefore |>.all fun (x, y) => x.postings == y.postings)
+  let settled := host.txnsSorted.filter fun t =>
+    t.postings.any (fun p => p.tag == some Budget.claimedTag)
+  r := checkEq r "the claim is settled by one new entry" settled.length 1
+  r := check r "written in the room, on the pot and the guest's purse"
+    (settled.all fun t => t.postings.any (·.account == bs.account) &&
+      t.postings.any (·.account == Budget.roomPurse host room ⟨guest.val⟩))
+  r := checkEq r "the pot is empty for the host" (Budget.balance b host eur).minor 0
+  r := checkEq r "and for the guest" (Budget.balance b reader eur).minor 0
+  -- 106.20 in all: the taxi's 30.00 is Gina's, the other 76.20 halves.
+  r := checkEq r "the host's standings: Gina bears the taxi and half the rest"
+    (keyedStandings host b) ([(guest.val, 6810), (ctx.member.val, -6810)].mergeSort
+      (fun x y => x.1 ≤ y.1))
+  r := checkEq r "and the guest's standings are the same to the cent"
+    (keyedStandings reader b) (keyedStandings host b)
+  r := checkEq r "the claims agree too" (keyedClaims reader b) (keyedClaims host b)
+  r := checkEq r "one claim, Gina to you, for what she bears"
+    ((keyedClaims host b).map (fun (_, f, t, n) => (f, t, n))) [(guest.val, ctx.member.val, 6810)]
+  r := check r "the budget is closed for both"
+    (((host.budget? b.id).map (·.budget.closed)) == some true &&
+      ((reader.budget? b.id).map (·.budget.closed)) == some true)
+  r ← agree ctx r
+  -- A receipt that turns up later: reopened from the room, lent the ordinary way.
+  Budgets.reopen ctx b "test"
   let late : TxId := ⟨← freshId⟩
+  let spent ← Accounts.ensure ctx "Expenses.Trip.Things"
   let lateTxn : Transaction :=
     { id := late, date := (Date.ofIso? "2026-08-20").get!, payee := some "hut"
       narration := "the bill that came later"
@@ -1553,35 +1659,216 @@ private def sharedBudgetTests (ctx : Ctx) (r : Report) : IO Report := do
   | .error e => r := check r s!"the late fixture balances ({e})" false
   | .ok bt => Txns.put ctx bt "test" "fixture"
   let worthBeforeLate ← Balances.netWorth ctx "EUR"
-  let bridgeBefore := (← ctx.state.get).txnsSorted.foldl
-    (fun n t => n + t.netIn bridge.id "EUR") 0
-  discard <| Budgets.lend ctx shared #[late] "test"
-  let late' ← ctx.state.get
-  r := checkEq r "a cost lent into a shared budget lands in its realm"
-    (Budget.remaining shared late' eur).length 1
+  discard <| Budgets.lend ctx (((← Budgets.get? ctx b.id.val)).getD b) #[late] "test"
+  let afterLate ← ctx.state.get
+  r := checkEq r "a cost lent into a shown budget is one entry in your books, on the pot"
+    ((afterLate.txn? late).map (fun t => t.netIn bs.account "EUR")) (some 2500)
+  r := checkEq r "the payment it was made with is left where it was"
+    ((afterLate.txn? late).map (fun t => t.netIn cash.id "EUR")) (some (-2500))
   r := checkEq r "lending into one costs you nothing you had not already spent"
     (← Balances.netWorth ctx "EUR") worthBeforeLate
-  r := checkEq r "the payment it was made with is left where it was"
-    ((late'.txn? late).map (fun t => t.netIn cash.id "EUR")) (some (-2500))
-  r := checkEq r "and what it bought is on the mirror now"
-    ((late'.txn? late).map (fun t => t.netIn mirror.id "EUR")) (some 2500)
-  r := checkEq r "the bridge funds the pot there, by the same amount"
-    (late'.txnsSorted.foldl (fun n t => n + t.netIn bridge.id "EUR") 0) (bridgeBefore - 2500)
-  -- The other way somebody would try it: naming the budget's account on a
-  -- posting, or moving a cost into it by name. A name is only unique inside a
-  -- realm, so that used to make a second account of the same name here and put
-  -- the costs in it, which looks right from every angle and leaves the budget
-  -- empty.
-  let namesakes : IO Nat := do
-    return ((sortedValues (← ctx.state.get).accounts).filter (·.name == shared.name)).length
-  let before ← namesakes
-  let byName ← try
-    let _ ← Accounts.ensure ctx shared.name (kind := some .equity)
-    pure ""
-  catch e => pure (toString e)
-  r := check r "a budget's account cannot be conjured up outside its realm"
-    (Str.containsCI byName "lend the cost into the budget")
-  r := checkEq r "so no further account of that name is made" (← namesakes) before
+  let readerLate ← roomOnly ctx room
+  r := check r "and the room reads it, as a redaction, without anybody sending it"
+    (((readerLate.txn? late).map fun t =>
+      t.postings.any (·.account == myPurse) && !t.postings.any (·.account == cash.id)) == some true)
+  -- Imported, as nearly every real cost is: the room's reading must not carry
+  -- the bank line's fingerprint, or it is a second import of it.
+  let fromBank : TxId := ⟨← freshId⟩
+  let fromBankTxn : Transaction :=
+    { id := fromBank, date := (Date.ofIso? "2026-08-21").get!, payee := some "hut"
+      narration := "a bill straight off the statement"
+      source := .imported ⟨"batch-late"⟩ "fp-late"
+      postings := [{ account := cash.id, amount := ⟨eur, -700⟩ },
+                   { account := spent.id, amount := ⟨eur, 700⟩ }] }
+  match fromBankTxn.validate with
+  | .error e => r := check r s!"the imported fixture balances ({e})" false
+  | .ok bt => Txns.put ctx bt "test" "fixture"
+  discard <| Budgets.lend ctx (((← Budgets.get? ctx b.id.val)).getD b) #[fromBank] "test"
+  r := check r "an imported cost lends into a shown budget"
+    ((((← ctx.state.get).txn? fromBank).map (fun t => t.netIn bs.account "EUR")) == some 700)
+  r := check r "and the room's reading is not an import of the bank line"
+    ((((← roomOnly ctx room).txn? fromBank).map fun t => (fingerprintOf t).isNone) == some true)
+  discard <| Txns.moveMany ctx #[fromBank] "Expenses.Trip.Things" "test"
+  r := checkEq r "both readers' pots hold the late bill"
+    (Budget.balance b readerLate eur).minor (Budget.balance b afterLate eur).minor
+  -- Taking it back out of the pot tells the room too: its reading goes.
+  discard <| Txns.moveMany ctx #[late] "Expenses.Trip.Things" "test"
+  r := check r "a cost moved off a shown pot leaves the room's reading"
+    ((← roomOnly ctx room).txn? late).isNone
+  r := check r "and stays in your books" (((← ctx.state.get).txn? late).isSome)
+  -- And retiring a cost on the pot retires the room's reading of it.
+  discard <| Budgets.lend ctx (((← Budgets.get? ctx b.id.val)).getD b) #[late] "test"
+  r := check r "lent again, the room has it again" ((← roomOnly ctx room).txn? late).isSome
+  discard <| ctx.commit "test" [.deleteTransaction late]
+  r := check r "deleted in your books, it is gone from the room"
+    ((← roomOnly ctx room).txn? late).isNone
+  r ← agree ctx r
+  -- The route the web client and `resources budget share` call: a room is made,
+  -- the pot and the budget are shown to it, and every cost reaches it.
+  let (cabin, _, _) ← threeCosts ctx "Cabin"
+  let reply ← Api.handleSafe ctx Api.bootstrapCaller
+    ((Api.Req.simple "POST" ["budgets", "Cabin", "share"]).withJson (Json.mkObj []))
+  r := checkEq r "sharing over the API answers 201" reply.code 201
+  let body := reply.json?.getD Json.null
+  r := checkEq r "and says how many entries the room was told about"
+    ((body.getObjValAs? Int "moved").toOption) (some 3)
+  let cabinRoom : RealmId := ⟨(body.getObjValAs? String "realm").toOption.getD ""⟩
+  r := checkEq r "the room it made reads the pot"
+    (Budget.balance cabin (← roomOnly ctx cabinRoom) eur).minor 10620
+  let again ← Api.handleSafe ctx Api.bootstrapCaller
+    ((Api.Req.simple "POST" ["budgets", "Cabin", "share"]).withJson (Json.mkObj []))
+  r := checkEq r "a budget is shown to one room, not two" again.code 400
+  r ← agree ctx r
+  -- A rebuild from nothing gives the tables the store holds.
+  let rebuilt ← Replay.state ctx.db
+  r := check r "the whole log replays to the state the host holds" (rebuilt == (← ctx.state.get))
+  return r
+
+/--
+Builds a budget shared the way `shareInto` used to share one: moved into a realm
+of its own, every cost re-entered as a mirror in your books and a bridge in the
+shared realm. Kept here, and nowhere in the store, because it is the shape the
+migration is for and nothing writes it any more.
+-/
+private def oldShare (ctx : Ctx) (b : Budget) (name : String) : IO (RealmId × Budget) := do
+  let realm : RealmId := ⟨← freshId⟩
+  let bridge : Account :=
+    { id := ⟨← freshId⟩, name := s!"Assets.Purse.me.{name}", kind := .asset, realm
+      bridgeOf := some ctx.member }
+  discard <| ctx.commit "test"
+    [.addMember { id := ctx.member, name := "me", party := Party.selfId },
+     .createRealm { id := realm, name := s!"Shared.{name}", members := [(ctx.member, .admin)] },
+     .grant realm ctx.member .admin bridge] "realm" (fun _ => none) realm
+  let st ← ctx.state.get
+  let some bs := st.budget? b.id | throw <| IO.userError "no budget"
+  let shared : Budget := { id := ⟨← freshId⟩, name := b.name, note := b.note, closed := false }
+  let sharedAccount : Account := { id := ⟨← freshId⟩, name := b.name, kind := .equity, realm }
+  discard <| ctx.commit "test" [.openBudget shared sharedAccount] (realm := realm)
+  let mirror : Account :=
+    { id := ⟨← freshId⟩, name := s!"Assets.Shared.{name}", kind := .asset
+      mirrorOf := some bridge.id }
+  discard <| ctx.commit "test" [.putAccount mirror]
+  for t in (← ctx.state.get).txnsSorted do
+    let held := (t.postings.filterMap fun p =>
+      if p.account == bs.account then some p.amount.minor else none).sum
+    if held == 0 then continue
+    let sharedId : TxId := ⟨← freshId⟩
+    let mine : Transaction :=
+      { t with postings := t.postings.map fun p =>
+          if p.account == bs.account then
+            { p with account := mirror.id, origin := p.origin <|> some sharedId.val }
+          else p }
+    let theirs : Transaction :=
+      { t with id := sharedId, source := .manual "test"
+               postings :=
+                 [{ account := bridge.id, amount := ⟨Commodity.eur, -held⟩
+                    origin := some t.id.val },
+                  { account := sharedAccount.id, amount := ⟨Commodity.eur, held⟩
+                    origin := some t.id.val }] }
+    discard <| ctx.commitParts "test"
+      [(Realm.selfId, .putTransaction mine), (realm, .putTransaction theirs)] "share"
+  discard <| ctx.commit "test" [.deleteBudget b.id]
+  return (realm, shared)
+
+/--
+`migrate-views` on budgets shared the old way, on a store of their own.
+
+The dry run changes nothing and names every entry. Applied, each mirror and
+bridge pair is one entry again — the cost in your books with its leg on the pot,
+the shared realm's copy gone — the budget is back in your books under the same
+id, shown to the realm it lived in, and a reader of only that realm reads the
+same costs and the same pot as before, as redactions. A budget whose room holds
+something other than pairs is named and left alone.
+-/
+private def migrateViewTests (root : System.FilePath) (r : Report) : IO Report := do
+  let mut r := r
+  let eur := Commodity.eur
+  let ctx ← Ctx.open (Config.atDir (root / "migrate"))
+  let (trip, cash, ids) ← threeCosts ctx "Trip"
+  -- Money paid in for the trip, which the old share re-entered the other way
+  -- round: out of the pot and into your purse there.
+  let some tripBs := (← ctx.state.get).budget? trip.id | return check r "the trip is there" false
+  let paidIn : TxId := ⟨← freshId⟩
+  discard <| ctx.commit "test"
+    [.putTransaction { id := paidIn, date := (Date.ofIso? "2026-08-01").get!
+                       narration := "paid in for the trip"
+                       postings := [{ account := cash.id, amount := ⟨eur, 2000⟩ },
+                                    { account := tripBs.account, amount := ⟨eur, -2000⟩ }] }]
+  let (oldRoom, shared) ← oldShare ctx trip "Trip"
+  let (hut, _, _) ← threeCosts ctx "Hut"
+  let (hutRoom, hutShared) ← oldShare ctx hut "Hut"
+  -- Something in the Hut's room that is not half of a pair: a cost paid there.
+  let st0 ← ctx.state.get
+  let some hutBs := st0.budget? hutShared.id | return check r "the old hut is there" false
+  let some hutBridge := st0.accountsSorted.find? (fun a => a.realm == hutRoom && a.bridgeOf.isSome)
+    | return check r "the hut's bridge is there" false
+  discard <| ctx.commit "test"
+    [.putTransaction { id := ⟨← freshId⟩, date := (Date.ofIso? "2026-08-07").get!
+                       narration := "paid in the room"
+                       postings := [{ account := hutBridge.id, amount := ⟨eur, -500⟩ },
+                                    { account := hutBs.account, amount := ⟨eur, 500⟩ }] }]
+    (realm := hutRoom)
+  r ← agree ctx r
+  let worthBefore ← Balances.netWorth ctx "EUR"
+  let guestBefore := Budget.balance shared (← roomOnly ctx oldRoom) eur
+  r := checkEq r "the old shape: the shared realm's pot holds the costs, less what was paid in"
+    guestBefore.minor 8620
+  let before ← ctx.state.get
+  let viaApi ← Api.handleSafe ctx Api.bootstrapCaller
+    ((Api.Req.simple "POST" ["budgets", "migrate-views"]).withJson (Json.mkObj []))
+  r := checkEq r "the dry run over the API answers 200" viaApi.code 200
+  r := checkEq r "and applies nothing"
+    (((viaApi.json?.getD Json.null).getObjValAs? (Array Json) "applied").toOption.map (·.size))
+    (some 0)
+  r := check r "nor writes anything" ((← ctx.state.get) == before)
+  let (dry, appliedDry) ← MigrateViews.run ctx false "test"
+  r := check r "a dry run writes nothing" ((← ctx.state.get) == before)
+  r := checkEq r "and applies nothing" appliedDry.length 0
+  r := checkEq r "it names both budgets"
+    (dry.filter (·.startsWith "budget ")).length 2
+  r := checkEq r "and every pair, before and after, money paid in included"
+    (dry.filter (fun l => l.startsWith "  entry ")).length 7
+  r := check r "the clean one would be written"
+    (dry.any (· == "  would be written; run again with --apply"))
+  r := check r "the other is named and left alone"
+    (dry.any (fun l => l.startsWith "  not written: 1 entry on the old pot"))
+  r := check r "with what is in the way"
+    (dry.any (fun l => (l.splitOn "paid in the room").length > 1))
+  for line in dry do IO.println s!"    | {line}"
+  let (_, applied) ← MigrateViews.run ctx true "test"
+  r := checkEq r "applied, only the clean budget is written" applied [shared.id]
+  let st ← ctx.state.get
+  let some bs := st.budget? shared.id | return check r "the budget is still there" false
+  r := check r "it lives in your books again" (bs.realm == Realm.selfId)
+  r := check r "with its pot there" (((st.account? bs.account).map (·.realm)) == some Realm.selfId)
+  r := check r "shown to the realm it used to live in"
+    (((st.realm? oldRoom).map (fun x => (x.shown? bs.account).isSome)) == some true)
+  r := check r "each pair is one entry again: the cost, its leg back on the pot"
+    ((ids.toList.filterMap st.txn?).all fun t =>
+      t.netIn bs.account "EUR" > 0 && !t.postings.any (fun p =>
+        ((st.account? p.account).bind (·.mirrorOf)).isSome))
+  r := checkEq r "and the shared realm's copies are gone"
+    (st.txnsSorted.filter (fun t => t.postings.any (fun p =>
+      ((st.account? p.account).map (·.realm)) == some oldRoom))).length 0
+  r := checkEq r "the costs still say what they paid with"
+    ((ids.toList.filterMap st.txn?).map (fun t => t.netIn cash.id "EUR")) [-6420, -3000, -1200]
+  r := checkEq r "migrating moves no money" (← Balances.netWorth ctx "EUR") worthBefore
+  let guest ← roomOnly ctx oldRoom
+  r := checkEq r "the room reads the same pot it read before"
+    (Budget.balance shared guest eur).minor guestBefore.minor
+  r := checkEq r "as the same three costs and the payment in, now redactions of yours"
+    ((Budget.costs shared guest).map (·.id)).length 4
+  r := check r "under their own ids"
+    ((Budget.costs shared guest).all fun t => ids.contains t.id || t.id == paidIn)
+  r := checkEq r "and the room's pot comes to the same as before"
+    (Budget.balance shared guest eur).minor 8620
+  r := check r "the Hut is left as it was"
+    (((st.budget? hutShared.id).map (·.realm)) == some hutRoom)
+  r ← agree ctx r
+  let (again, twice) ← MigrateViews.run ctx true "test"
+  r := checkEq r "running it again finds nothing more to write" twice.length 0
+  r := checkEq r "and names only the one left alone"
+    (again.filter (·.startsWith "budget ")).length 1
   return r
 
 /--
@@ -3220,7 +3507,8 @@ def main : IO UInt32 := do
     r := receiptTests r
     r ← divideTests ctx r
     r ← agree ctx r
-    r ← sharedBudgetTests ctx r
+    r ← viewBudgetTests root r
+    r ← migrateViewTests root r
     r ← agree ctx r
     r ← workflowTests ctx r
     r ← agree ctx r

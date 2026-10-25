@@ -3,6 +3,7 @@ import Resources.Import.Link
 import Resources.Store.Receipts
 import Resources.Store.Trips
 import Resources.Store.Contacts
+import Resources.Store.Migrate
 
 /-!
 # Routes
@@ -1043,6 +1044,16 @@ def handle (ctx : Ctx) (caller : Caller) (r : Req) (node : NodeApi := {}) : IO R
         costs.size (← Budgets.participants ctx b).toArray
         (← Budgets.standings ctx b) (← Budgets.claims ctx b) taken),
       ("items", Json.arr (costs.map (Wire.txnJson env)))])
+  | "POST", ["budgets", "migrate-views"] => do
+    -- A plan by default, and a write only when it is asked for by name: what
+    -- this does is rewrite entries that are already in other people's rooms.
+    let j ← bodyJson r.body
+    let apply := (j.getObjValAs? Bool "apply").toOption.getD false
+    if apply then needs .write
+    let (lines, applied) ← MigrateViews.run ctx apply caller.actor
+    ok (Json.mkObj [
+      ("lines", Json.arr (lines.map Json.str).toArray),
+      ("applied", Json.arr (applied.map (Json.str ·.val)).toArray)])
   | "POST", ["budgets"] => do
     needs .write
     let j ← bodyJson r.body
@@ -1176,23 +1187,33 @@ is booked already divided as it goes in"
         throw <| IO.userError "a link is redeemed on a sequencer, and this store syncs with \
                               none — run 'resources sync init --sequencer URL' first, or \
                               share the budget without naming anybody"
-    -- The realm the people are let into: made the way `POST realms` makes one,
-    -- because everything about a realm somebody joins is its own history.
+    -- Refused before anything is made: a budget that cannot be shown should not
+    -- leave a room behind it.
+    Budgets.checkShareable ctx b
+    -- The room the people are let into: one of that name you already run, or a
+    -- new one made the way `POST realms` makes one, because everything about a
+    -- realm somebody joins is its own history.
     let realmName := Str.clamp ((j.getObjValAs? String "realm").toOption.getD
       s!"Shared.{Budget.shortName b}") 60
-    if st.realmsSorted.any (·.name == realmName) then
-      throw <| IO.userError s!"there is a realm called '{realmName}' already"
-    let realmId : RealmId := ⟨← freshId⟩
-    let mine := (st.member? me).getD { id := me, name := me.val }
-    let bridge : Account :=
-      { id := ⟨← freshId⟩, name := freeAccountName st s!"Assets.Purse.{mine.name}.{realmName}",
-        kind := .asset, owner := mine.party, realm := realmId, bridgeOf := some me }
-    discard <| ctx.commit caller.actor
-      [.addMember mine,
-       .createRealm { id := realmId, name := realmName, members := [(me, .admin)] },
-       .grant realmId me .admin bridge] "realm" (fun _ => none) realmId
-    node.created ctx realmId
-    let (shared, moved) ← Budgets.shareInto ctx b realmId bridge caller.actor
+    let realmId ← match st.realmsSorted.find? (·.name == realmName) with
+      | some there =>
+        if !st.canAdminister me there.id then
+          throw <| IO.userError s!"there is a realm called '{realmName}' already, and you do \
+                                  not run it"
+        pure there.id
+      | none => do
+        let realmId : RealmId := ⟨← freshId⟩
+        let mine := (st.member? me).getD { id := me, name := me.val }
+        let bridge : Account :=
+          { id := ⟨← freshId⟩, name := freeAccountName st s!"Assets.Purse.{mine.name}.{realmName}",
+            kind := .asset, owner := mine.party, realm := realmId, bridgeOf := some me }
+        discard <| ctx.commit caller.actor
+          [.addMember mine,
+           .createRealm { id := realmId, name := realmName, members := [(me, .admin)] },
+           .grant realmId me .admin bridge] "realm" (fun _ => none) realmId
+        node.created ctx realmId
+        pure realmId
+    let moved ← Budgets.share ctx b realmId caller.actor
     let today ← Date.today
     let expires :=
       (((j.getObjValAs? String "expires").toOption).bind Date.ofIso?).getD (today.plusDays 14)
@@ -1203,7 +1224,7 @@ is booked already divided as it goes in"
       links := links.push (Wire.inviteJson { id := realmId, name := realmName }
         person.name "viewer" expires.toIso link)
     created (Json.mkObj [
-      ("budget", Json.str shared.name), ("realm", Json.str realmId.val),
+      ("budget", Json.str b.name), ("realm", Json.str realmId.val),
       ("moved", jint moved), ("invites", Json.arr links)])
   | "POST", ["budgets", name, "claims"] => do
     needs .write

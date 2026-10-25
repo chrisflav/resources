@@ -31,6 +31,8 @@ import {
   ledgerOf,
   memberOfId,
   partyOfId,
+  personKey,
+  readAccount,
   txnsSorted,
 } from './state'
 import type {
@@ -91,8 +93,33 @@ export function purseName(person: string): string {
 export function budgetAccount(b: Budget, s: State): Account | null {
   const bs = s.budgets.get(b.id)
   if (bs === undefined) return null
-  return accountOfId(s, bs.account)
+  return readAccount(s, bs.account)
 }
+
+/*
+ * A budget read from a room. The host holds every cost in full, a guest holds
+ * the room's reading of each, and everything below is asked of both: an account
+ * through `readAccount`, a person through `personKey`.
+ */
+
+/** Whether a part of this realm speaks of the budget from a room it was shown (`Budget.inRoom`). */
+export function inRoom(b: Budget, s: State, realm: string): boolean {
+  const bs = s.budgets.get(b.id)
+  return bs !== undefined && bs.realm !== realm
+}
+
+/** A person's purse in a room (`Budget.roomPurse`). */
+export function roomPurse(s: State, realm: string, owner: string): string {
+  return 'purse.' + realm + '.' + personKey(s, owner)
+}
+
+/** Whether two parties are one person, to this reader (`Budget.samePerson`). */
+export function samePerson(s: State, a: string, b: string): boolean {
+  return a === b || personKey(s, a) === personKey(s, b)
+}
+
+/** The tag a claim's settlement puts on the shares it hands out (`Budget.claimedTag`). */
+export const claimedTag = 'claimed'
 
 /* ------------------------------------------------------------------ */
 /* Order                                                               */
@@ -132,7 +159,7 @@ function pickMax<T>(xs: readonly T[], score: (x: T) => bigint): T | null {
 export function entries(b: Budget, s: State): Transaction[] {
   const hits = ledgerOf(s).filter((t) =>
     t.postings.some((p) => {
-      const a = accountOfId(s, p.account)
+      const a = readAccount(s, p.account)
       return a !== null && isUnder(a.name, b.name)
     }),
   )
@@ -161,8 +188,9 @@ export function dividedTo(b: Budget, s: State, owner: string, c: Commodity): big
       if (p.account === acc.id) continue
       if (p.amount.minor <= 0n) continue
       if (p.amount.commodity.code !== c.code) continue
-      const a = accountOfId(s, p.account)
-      if (a !== null && a.owner === owner) out += p.amount.minor
+      if (p.tag === claimedTag) continue
+      const a = readAccount(s, p.account)
+      if (a !== null && samePerson(s, a.owner, owner)) out += p.amount.minor
     }
   }
   return out
@@ -242,7 +270,7 @@ export function standings(b: Budget, s: State, c: Commodity): Standing[] {
   for (const t of touching(s, acc.id)) {
     for (const p of t.postings) {
       if (p.account === acc.id || p.amount.commodity.code !== c.code) continue
-      const a = accountOfId(s, p.account)
+      const a = readAccount(s, p.account)
       if (a === null) continue
       const hit = rows.find(([owner]) => owner === a.owner)
       if (hit) hit[1] += p.amount.minor
@@ -397,6 +425,18 @@ export function targetsOf(
 }
 
 /**
+ * Where each participant's share lands when the budget is divided from a room:
+ * their purse there, whatever account they named (`Budget.roomTargets`).
+ */
+export function roomTargets(s: State, realm: string, among: readonly Participant[]): string[] {
+  const keys = among.map((p) => personKey(s, p.owner))
+  if (eraseDups(keys).length !== keys.length) {
+    throw new Error('somebody appears twice; give each person one share')
+  }
+  return among.map((p) => roomPurse(s, realm, p.owner))
+}
+
+/**
  * The transaction that divides what the budget holds among the participants, or
  * `null` when there is nothing left to divide.
  *
@@ -420,7 +460,7 @@ export function divisionOf(
   if (acc === null) throw new Error(`${shortName(b)} has no account of its own`)
   const pending = remaining(b, s, c)
   if (pending.length === 0) return null
-  const targets = targetsOf(s, realm, among)
+  const targets = inRoom(b, s, realm) ? roomTargets(s, realm, among) : targetsOf(s, realm, among)
   const already = among.map((p) => dividedTo(b, s, p.owner, c))
   const toDivide = sum(pending.map(([, n]) => n))
   const owed = shareOut(sum(already) + toDivide, among)
@@ -524,6 +564,7 @@ export function divisionOf(
 export function settlementOf(
   b: Budget,
   s: State,
+  realm: string,
   c: Commodity,
   hub: string | null,
   due: LedgerDate,
@@ -539,7 +580,11 @@ export function settlementOf(
   }
   const stand = standings(b, s, c)
   if (stand.length === 0) return []
+  // Squared up from a room, everybody is a `personKey`: positions are keyed by
+  // it and taken in its order, and a claim lands on the purse it names.
+  const room = inRoom(b, s, realm)
   const accounts = accountsSorted(s)
+  const keyOf = (owner: string): string => personKey(s, owner)
   // What is already true, and what is merely still being asked.
   const fixed: Transaction[] = []
   let asking: Transaction[] = []
@@ -547,19 +592,50 @@ export function settlementOf(
     if (t.state !== 'pending' || spokenFor(s, t)) fixed.push(t)
     else asking.push(t)
   }
+  const transferIn = (t: Transaction): Settle.Transfer | null => {
+    const recv = claimReceiver(t)
+    const pay = claimPayer(t)
+    if (recv === null || pay === null) return null
+    const to = readAccount(s, recv)
+    const from = readAccount(s, pay)
+    if (to === null || from === null) return null
+    return { from_: keyOf(from.owner), to: keyOf(to.owner), minor: claimAmount(t).minor }
+  }
   const known: Settle.Transfer[] = []
   for (const t of fixed) {
-    const tr = transferOf(accounts, t)
+    const tr = room ? transferIn(t) : transferOf(accounts, t)
     if (tr !== null) known.push(tr)
   }
-  const toPlan = Settle.residual(
-    stand.map((x) => ({ who: x.owner, minor: x.amount.minor })),
-    known,
-  )
-  const plan = hub !== null ? Settle.star(hub, toPlan) : Settle.greedy(toPlan)
+  let positions: Settle.Position[]
+  if (!room) {
+    positions = stand.map((x) => ({ who: x.owner, minor: x.amount.minor }))
+  } else {
+    const keyed: Settle.Position[] = []
+    for (const x of stand) {
+      const who = keyOf(x.owner)
+      const hit = keyed.find((q) => q.who === who)
+      if (hit) hit.minor += x.amount.minor
+      else keyed.push({ who, minor: x.amount.minor })
+    }
+    positions = mergeSort(keyed, (x, y) => stringLe(x.who, y.who))
+  }
+  const toPlan = Settle.residual(positions, known)
+  const plan =
+    hub !== null ? Settle.star(room ? keyOf(hub) : hub, toPlan) : Settle.greedy(toPlan)
   const checked = Settle.validate(toPlan, plan)
-  const nameOf = (id: string): string => stand.find((x) => x.owner === id)?.name ?? id
-  const ownerOf = (a: string): string | null => accountOfId(s, a)?.owner ?? null
+  const nameOf = (id: string): string => {
+    if (!room) return stand.find((x) => x.owner === id)?.name ?? id
+    const m = s.members.get(id)
+    if (m !== undefined) return m.name
+    return partyOfId(s, id)?.name ?? id
+  }
+  const ownerOf = (a: string): string | null => {
+    if (!room) return accountOfId(s, a)?.owner ?? null
+    const acc = readAccount(s, a)
+    return acc === null ? null : keyOf(acc.owner)
+  }
+  const accountFor = (who: string): string =>
+    room ? roomPurse(s, realm, who) : settlementAccount(b, s, who, c)
   // A claim between the same two people is the same request, so it keeps its id.
   let ids = claimIds.slice()
   const out: Transaction[] = []
@@ -593,8 +669,8 @@ export function settlementOf(
         throw new Error(`revising a claim would not balance: ${(e as Error).message}`)
       }
     } else {
-      const payer = settlementAccount(b, s, t.from_, c)
-      const receiver = settlementAccount(b, s, t.to, c)
+      const payer = accountFor(t.from_)
+      const receiver = accountFor(t.to)
       if (payer === receiver) {
         throw new Error('a claim between one account and itself asks for nothing')
       }

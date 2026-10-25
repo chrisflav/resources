@@ -80,8 +80,20 @@ private def writeRealm (db : SQLite) (r : Realm) : IO Unit := do
   for (m, role) in r.members do
     Db.exec db s!"INSERT INTO realm_member (realm_id, member_id, role)
       VALUES ({Db.lit r.id.val}, {Db.lit m.val}, {Db.lit role.toString})"
+  Db.exec db s!"DELETE FROM realm_account WHERE realm_id = {Db.lit r.id.val}"
+  for a in r.accounts do
+    Db.exec db s!"INSERT INTO realm_account (realm_id, account_id, record)
+      VALUES ({Db.lit r.id.val}, {Db.lit a.id.val}, {Db.lit (toJson a).compress})"
 
-/-- Writes an account, rights included. -/
+/--
+Writes an account, rights included.
+
+`mirror_of` is still written, from whatever the state says. Nothing sets
+`Account.mirrorOf` any more — a shared budget is shown to a room now rather than
+re-entered through a mirror — but logs written before that carry it, and a
+projection that dropped it would be tables disagreeing with the log they are
+rebuilt from. The column goes with the field, at the next format change.
+-/
 private def writeAccount (db : SQLite) (a : Account) : IO Unit :=
   Db.exec db s!"INSERT INTO account
     (id, name, kind, owner_id, commodity, iban, note, closed_on, realm_id, bridge_of,
@@ -300,8 +312,8 @@ def projected : List String :=
   ["txn_label", "txn_attachment", "txn_item", "posting_all", "txn", "invoice_line",
    "invoice_source", "invoice", "budget_claim", "budget_participant", "budget",
    "attachment_item", "attachment",
-   "realm_member", "member", "rule", "trip", "party_group", "label", "account", "party",
-   "realm", "counter"]
+   "realm_account", "realm_member", "member", "rule", "trip", "party_group", "label", "account",
+   "party", "realm", "counter"]
 
 /--
 Empties every projected table, inside the caller's transaction.

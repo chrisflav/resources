@@ -826,6 +826,28 @@ def checkBudget (s : State) (author : MemberId) (realm : RealmId) (bs : BudgetSt
     throw s!"only an admin of that realm may decide about {bs.budget.shortName}"
 
 /--
+Checks that this author may *divide* a budget from the realm the part names.
+
+The rule above, or a second door: the budget was shown to this realm and the
+author administers it. Dividing a pot, squaring it up, closing and reopening it
+are decisions about the money in it, and a room shown a budget is where the
+people that money belongs to are — so that is where they are written, under the
+key all of them hold. Every one of these writes *new* entries, a division or a
+claim or a flag, and never rewrites a cost: the costs stay the entries the books
+that paid for them wrote.
+
+The budget's own record — who it is divided among, whether it exists at all —
+is still the keeping realm's, and `checkBudget` is what those ask.
+-/
+def checkDivision (s : State) (author : MemberId) (realm : RealmId) (bs : BudgetState) :
+    Except String Unit := do
+  if bs.realm == realm then checkBudget s author realm bs
+  else if !budgetVisible s realm bs then
+    throw s!"{bs.budget.shortName} is not in this realm"
+  else if !s.canAdminister author realm then
+    throw s!"only an admin of this realm may decide about {bs.budget.shortName}"
+
+/--
 Records the label a budget's claims are being raised under.
 
 `openBudget` pins it when the ledger already has a label of the budget's name;
@@ -899,7 +921,7 @@ def writeAll (s : State) (author : MemberId) (realm : RealmId) (ts : List Transa
 def squareUp (s : State) (author : MemberId) (realm : RealmId) (b : Budget)
     (c : Commodity) (hub : Option PartyId) (due : Date) (claimIds : List TxId)
     (label : LabelId) : Except String (State × List Change) := do
-  writeAll s author realm (← Budget.settlementOf b s c hub due claimIds label author.val)
+  writeAll s author realm (← Budget.settlementOf b s realm c hub due claimIds label author.val)
 
 /--
 Divides what a budget holds and asks for what that leaves people owing.
@@ -1618,7 +1640,7 @@ def applyChecked (s : State) (author : MemberId) (realm : RealmId) (op : Op) :
     return ({ s with budgets := s.budgets.insert id.val named }, [.budget named])
   | .contribute id t =>
     let bs ← budgetOf s id
-    checkBudget s author realm bs
+    checkDivision s author realm bs
     if bs.budget.closed then
       throw s!"{bs.budget.shortName} is closed; reopen it to add costs"
     let some acc := Budget.account? bs.budget s
@@ -1628,20 +1650,20 @@ def applyChecked (s : State) (author : MemberId) (realm : RealmId) (op : Op) :
     putTxn s author realm t
   | .allocate id among c date hub txnId claimIds labelId =>
     let bs ← budgetOf s id
-    checkBudget s author realm bs
+    checkDivision s author realm bs
     let (st, changes, _) ←
       divideUp s author realm bs.budget among c date txnId hub claimIds labelId
     let pinned := pinLabel st id labelId
     return (pinned.1, changes ++ pinned.2)
   | .settle id c hub due claimIds labelId =>
     let bs ← budgetOf s id
-    checkBudget s author realm bs
+    checkDivision s author realm bs
     let (st, changes) ← squareUp s author realm bs.budget c hub due claimIds labelId
     let pinned := pinLabel st id labelId
     return (pinned.1, changes ++ pinned.2)
   | .closeBudget id among c hub date txnId claimIds labelId =>
     let bs ← budgetOf s id
-    checkBudget s author realm bs
+    checkDivision s author realm bs
     if bs.budget.closed then
       throw s!"{bs.budget.shortName} is already closed"
     let people := among.getD bs.participants
@@ -1667,7 +1689,7 @@ def applyChecked (s : State) (author : MemberId) (realm : RealmId) (op : Op) :
     return ({ st with budgets := st.budgets.insert id.val closed }, changes ++ [.budget closed])
   | .reopenBudget id =>
     let bs ← budgetOf s id
-    checkBudget s author realm bs
+    checkDivision s author realm bs
     if !bs.budget.closed then
       throw s!"{bs.budget.shortName} is already open"
     -- Nothing that was decided is undone: every division stands, and so does

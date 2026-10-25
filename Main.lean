@@ -623,10 +623,10 @@ def budgetCloseCmd := `[Cli|
 
 def budgetShareCmd := `[Cli|
   share VIA runBudgetShare;
-  "Puts a budget's costs where the people who were there can see them: a realm \
-   of its own, holding that budget and nothing else. The costs are re-entered \
-   rather than relabelled -- an account stays in the realm it was written in -- \
-   so your books keep the payments and the shared realm sees what they bought."
+  "Shows a budget to the people who were there: a realm they are let into is \
+   shown the budget and its pot, which stay in your books. Each cost stays the \
+   one entry you wrote, and the room reads it with your accounts replaced by your \
+   purse there -- what went into the pot and who put it there, and nothing else."
 
   FLAGS:
     w, "with" : Array String; "Who to send a link to, comma separated."
@@ -635,6 +635,17 @@ def budgetShareCmd := `[Cli|
 
   ARGS:
     name : String; "Budget name."
+]
+
+def budgetMigrateViewsCmd := `[Cli|
+  "migrate-views" VIA runBudgetMigrateViews;
+  "Brings budgets shared the old way -- moved into a realm of their own, every cost \
+   entered twice through a mirror and a bridge -- back into your books, shown to \
+   that realm instead. Prints, entry by entry, what each pair collapses into and \
+   what stays in the room; changes nothing without --apply."
+
+  FLAGS:
+    apply; "Write it. Budgets whose room holds anything but the pairs are left alone."
 ]
 
 def budgetClaimCmd := `[Cli|
@@ -718,7 +729,7 @@ def budgetCmd := `[Cli|
 
   SUBCOMMANDS:
     budgetNewCmd; budgetListCmd; budgetShowCmd; budgetAmongCmd; budgetLendCmd;
-    budgetShareCmd; budgetClaimCmd; budgetReleaseCmd;
+    budgetShareCmd; budgetMigrateViewsCmd; budgetClaimCmd; budgetReleaseCmd;
     budgetContributeCmd; budgetCloseCmd; budgetReopenCmd; budgetAllocateCmd;
     budgetSettleCmd
 ]

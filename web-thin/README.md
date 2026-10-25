@@ -312,7 +312,7 @@ is no export and no way back, so it takes a deliberate confirmation, and the
 
 ## What it agrees with Lean about
 
-- **243 conformance vectors**, at format version 9. `src/conformance.test.ts`
+- **250 conformance vectors**, at format version 9. `src/conformance.test.ts`
   reads `conformance/vectors.json` — emitted by `resources gen-vectors` from the
   Lean core's own `step` — and for every vector decodes `stateHex` and
   `eventHex`, re-encodes them to check the codec both ways, applies `step`, and

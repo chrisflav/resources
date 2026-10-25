@@ -601,7 +601,8 @@ def runBudgetShare (p : Parsed) : IO UInt32 := withBackend fun b => do
   | some n => body := body.setObjVal! "realm" (Json.str n)
   | none => pure ()
   let j ← b.json (Call.post ["budgets", argStr p "name", "share"] body)
-  IO.println s!"{jstr j "budget"} is in realm {jstr j "realm"}; {jstr j "moved"} cost(s) moved"
+  IO.println s!"{jstr j "budget"} is shown to realm {jstr j "realm"}; \
+    {jstr j "moved"} entr(ies) told to it"
   let invites := jarr (jobj j "invites")
   if invites.isEmpty then
     IO.println "no links yet; 'resources realm invite' makes one"
@@ -609,6 +610,16 @@ def runBudgetShare (p : Parsed) : IO UInt32 := withBackend fun b => do
     IO.println ""
     for i in invites do
       IO.println s!"{Str.padRight (jstr i "for") 16} {jstr i "link"}"
+
+/--
+Handler for `budget migrate-views`: says what a budget shared the old way would
+become in the view model, and with `--apply` makes it so.
+-/
+def runBudgetMigrateViews (p : Parsed) : IO UInt32 := withBackend fun b => do
+  let j ← b.json (Call.post ["budgets", "migrate-views"]
+    (Json.mkObj [("apply", Json.bool (p.hasFlag "apply"))]))
+  for line in jarr (jobj j "lines") do
+    IO.println (line.getStr?.toOption.getD "")
 
 /-- Handler for `budget claim`: says a cost was yours. -/
 def runBudgetClaim (p : Parsed) : IO UInt32 := withBackend fun b => do

@@ -130,6 +130,13 @@ structure Account where
   Set on the private account and pointing at the bridge, this is the only thing
   that says the two are the same money, which is what any statement about the
   pair moving by equal and opposite amounts has to be said in terms of.
+
+  Nothing writes it any more. It was how a shared budget's costs crossed from
+  your books into a realm of their own, and a realm is now *shown* the pot
+  instead (`Core/View.lean`), so there is no second account to tie to. It stays
+  because it is part of an account's encoding: taking it out is a format change,
+  and it goes with the next one. `resources budget migrate-views` collapses the
+  pairs that were written with it.
   -/
   mirrorOf : Option AccountId := none
   deriving Repr, Inhabited, ToJson, FromJson

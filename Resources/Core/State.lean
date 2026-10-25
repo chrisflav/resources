@@ -337,6 +337,33 @@ def label? (s : State) (id : LabelId) : Option Label := s.labels[id.val]?
 def party? (s : State) (id : PartyId) : Option Party := s.parties[id.val]?
 
 /--
+The name a person goes by in every room: the key that means the same somebody
+to every reader.
+
+A party id does not do that on its own. `Party.selfId` means whoever is
+reading, so the owner of a ledger is `Party.selfId` in their own books and a
+party keyed by their member id in everybody else's (`addMember` reads it that
+way). A member id means the same person everywhere, so whoever is a member is
+named by it; somebody who is only a party — a contact, written into a room
+under an id of its own — is named by that id, which every reader of the room
+holds alike. Already a member id, it stays what it is, so applying this twice
+is applying it once and a key that arrived from another reader is read back as
+itself.
+
+A ledger that has been given a key keeps `Member.selfId` beside it, on the same
+party, because the member its genesis was written by cannot be removed. Nobody
+outside these books has ever heard of `self`, so the key is the name: the
+member called `self` is the answer only when there is no other.
+-/
+def personKey (s : State) (owner : PartyId) : PartyId :=
+  if (s.members[owner.val]?).isSome then owner
+  else
+    let theirs := (sortedValues s.members).filter (fun m => m.party == owner)
+    match theirs.find? (fun m => m.id != Member.selfId) <|> theirs.head? with
+    | some m => ⟨m.id.val⟩
+    | none => owner
+
+/--
 The purse an id names, derived rather than stored.
 
 A purse is what a room calls somebody's money when it may not see where that
@@ -346,17 +373,25 @@ nothing to write down — an id that names a purse *is* an account, described
 here the same way by every reader, and whether it is one is a question about
 the id rather than about the state.
 
-It is an asset, because a purse holds a balance; it is owned by the party it
-stands for; and when the ledger happens to know which member that party is, it
+It is an asset, because a purse holds a balance. The person in the id is a
+`personKey`: a member's id, or the party of somebody who is not a member. Read
+back, a member's purse is owned by the party *this* reader files that member's
+spending under — `Party.selfId` when it is the reader's own, which is what
+makes a share landing on your purse in a room yours in your standings — and it
 is bridged to them, which is what lets them post to it without anybody granting
-anything. Its name is the party's id rather than the party's name on purpose: a
-room that has never been told who somebody is should not be inventing a name
-for them, and every reader that holds the same members writes the same record.
+anything. A party's purse is owned by that party and bridged to whichever member
+it is, when the ledger knows one. Its name is the key rather than anybody's name
+on purpose: a room that has never been told who somebody is should not be
+inventing a name for them, and every reader that holds the same members writes
+the same record.
 -/
 def purse? (s : State) (id : AccountId) : Option Account :=
   (purseId? id).map fun (realm, party) =>
-    { id, name := "Purse." ++ party.val, kind := .asset, owner := party, realm
-      bridgeOf := ((sortedValues s.members).find? (fun m => m.party == party)).map (·.id) }
+    let member := s.members[party.val]?
+    { id, name := "Purse." ++ party.val, kind := .asset
+      owner := (member.map (·.party)).getD party, realm
+      bridgeOf := (member.map (·.id)) <|>
+        ((sortedValues s.members).find? (fun m => m.party == party)).map (·.id) }
 
 /-- The copy of an account some room here was shown, from the first room that holds one. -/
 def shownCopy? (s : State) (id : AccountId) : Option Account :=
