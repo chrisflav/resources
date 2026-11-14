@@ -776,7 +776,11 @@ private def noteProgress (ctx : Ctx) : IO Unit := do
       | some h => pure (genesisFingerprint h)
       | none => pure ""
     else pure current.genesisHash
-  Settings.save ctx.cfg { current with remoteSeq := (← remoteHead ctx).seq, genesisHash }
+  let remoteSeq := (← remoteHead ctx).seq
+  -- Every round ends here, and most rounds change nothing: rewriting the file
+  -- each time would only widen the window in which a crash can lose it.
+  unless remoteSeq == current.remoteSeq && genesisHash == current.genesisHash do
+    Settings.save ctx.cfg { current with remoteSeq, genesisHash }
 
 /-! ## A round -/
 

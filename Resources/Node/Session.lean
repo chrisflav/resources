@@ -161,7 +161,15 @@ private def readGenerations (j : Json) : List (String × Nat) :=
 def load? (cfg : Config) : IO (Option Settings) := do
   let path := pathIn cfg
   unless ← path.pathExists do return none
-  let j ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
+  let text ← IO.FS.readFile path
+  let j ← match Json.parse text with
+    | .ok j => pure j
+    | .error e =>
+      -- Said plainly, because the parser's own words ("offset 0: unexpected end
+      -- of input") name neither the file nor what to do about it.
+      throw <| IO.userError s!"{path} cannot be read ({if text.isEmpty then "it is empty" else e}); \
+        it says which ledger and sequencer this node syncs with and which member it is, \
+        so restore it from a backup or write it again before starting the node"
   return some { sequencer := Sync.strField? j "sequencer", ledger := Sync.strField? j "ledger",
                 member := Sync.strField? j "member",
                 remoteSeq := (j.getObjValAs? Nat "remoteSeq").toOption.getD 0,

@@ -109,19 +109,30 @@ def privateDir (dir : System.FilePath) : IO Unit := do
   IO.FS.createDirAll dir
   restrict dir ownerOnlyDir
 
-/-- Writes bytes to a file only its owner may read, atomically. -/
+/-- Flushes a file or a directory to the disk (`fsync`). -/
+@[extern "resources_fsync"] opaque fsync (path : @& String) : IO Unit
+
+/--
+Writes bytes to a file only its owner may read, atomically and durably.
+
+The rename makes the write atomic; the two syncs make it durable. Without them a
+crash, or a write-back that fails on a full disk, can leave the renamed file
+empty, and an empty `sync.json` is a node that no longer knows who it is.
+-/
 def writeSecretBin (path : System.FilePath) (bytes : ByteArray) : IO Unit := do
   let dir := path.parent.getD "."
   privateDir dir
   let tmp := dir / s!".{path.fileName.getD "file"}.{← freshId}.tmp"
-  IO.FS.writeBinFile tmp bytes
-  restrict tmp ownerOnlyFile
   try
+    IO.FS.writeBinFile tmp bytes
+    restrict tmp ownerOnlyFile
+    fsync tmp.toString
     IO.FS.rename tmp path
   catch e =>
     try IO.FS.removeFile tmp catch _ => pure ()
     throw e
   restrict path ownerOnlyFile
+  fsync dir.toString
 
 /-- Writes text to a file only its owner may read, atomically. -/
 def writeSecret (path : System.FilePath) (text : String) : IO Unit :=

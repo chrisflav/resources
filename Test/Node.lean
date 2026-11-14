@@ -313,6 +313,26 @@ def nodeTests (r : Report) : IO Report := do
     r := check r "nor is the keyring" (← hasMode (Node.Keys.pathIn a.ctx.cfg) "600")
     r := check r "nor sync.json" (← hasMode (Node.Settings.pathIn a.ctx.cfg) "600")
     r := check r "nor the database itself" (← hasMode a.ctx.cfg.dbPath "600")
+    /- ## `sync.json` is written durably, and an empty one says what it is
+
+    It was lost twice: a rename that is atomic but not synced can leave the
+    renamed file empty, and the node then refused to start with the parser's
+    "offset 0: unexpected end of input". -/
+    let settingsBefore ← Node.Settings.load a.ctx.cfg
+    Node.Settings.save a.ctx.cfg settingsBefore
+    r := checkEq r "a synced write of sync.json reads back the same"
+      ((← Node.Settings.load a.ctx.cfg).member) settingsBefore.member
+    r := check r "and leaves no temporary file behind"
+      ((← System.FilePath.readDir a.ctx.cfg.dataDir).all fun e => !e.fileName.endsWith ".tmp")
+    let settingsPath := Node.Settings.pathIn a.ctx.cfg
+    let saved ← IO.FS.readFile settingsPath
+    IO.FS.writeFile settingsPath ""
+    let emptyRead ←
+      try discard <| Node.Settings.load? a.ctx.cfg; pure ""
+      catch e => pure (toString e)
+    r := check r "an empty sync.json is named and called empty, not a parser offset"
+      (Str.containsCI emptyRead "sync.json" && Str.containsCI emptyRead "it is empty")
+    IO.FS.writeFile settingsPath saved
 
     let bank : Account := { id := ⟨"acc-bank"⟩, name := "Assets.Bank.Main", kind := .asset }
     let food : Account := { id := ⟨"acc-food"⟩, name := "Expenses.Food", kind := .expense }

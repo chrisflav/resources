@@ -23,9 +23,12 @@ keeps to, which is what makes those contracts checkable by reading:
     the next call writes over piecemeal.
 */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <lean/lean.h>
 #include <sodium.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifdef _WIN32
 #define RESOURCES_API __declspec(dllexport)
@@ -313,4 +316,28 @@ RESOURCES_API lean_obj_res resources_sodium_pwhash(b_lean_obj_arg passphrase, b_
     return resources_no_bytes();
   }
   return out;
+}
+
+/* ------------------------------------------------------------- durability */
+
+/*
+`fsync` on a path, which Lean's standard library does not offer. It lives in
+this shim only because this is the one C file the build already links.
+
+A write through a temporary file and a rename is atomic, not durable: until the
+data reaches the disk, a crash, a power cut or a write-back that fails on a full
+disk can leave the renamed file empty. `sync.json` was lost that way twice, and
+it is the file that says which member a node is. So the temporary file is synced
+before the rename, and the directory after it, so that the rename is too.
+*/
+RESOURCES_API lean_obj_res resources_fsync(b_lean_obj_arg path, lean_object *world) {
+  (void) world;
+  int fd = open(lean_string_cstr(path), O_RDONLY);
+  if (fd < 0 || fsync(fd) != 0) {
+    int err = errno;
+    if (fd >= 0) close(fd);
+    return lean_io_result_mk_error(lean_decode_io_error(err, path));
+  }
+  close(fd);
+  return lean_io_result_mk_ok(lean_box(0));
 }
