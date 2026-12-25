@@ -891,12 +891,12 @@ theorem putTxn_frame {s : State} {au : MemberId} {r : RealmId} {tx : Transaction
       obtain ⟨hvv, hbal⟩ := validate_val hval
       simp only [hchk, hval, hvv] at hok
       by_cases hlegs : (tx.state == .pending && tx.postings.length != 2) = true
-      · rw [if_pos hlegs] at hok; simp at hok
-      · rw [if_neg hlegs] at hok
+      · rw [ite_eq_left hlegs] at hok; simp at hok
+      · rw [ite_eq_right hlegs] at hok
         by_cases hlen : ((((s.txn? tx.id).map (·.postings)).getD []).filter
             (keptLeg s r) ++ tx.postings).length > maxPostings
-        · rw [if_pos hlen] at hok; simp at hok
-        rw [if_neg hlen] at hok
+        · rw [ite_eq_left hlen] at hok; simp at hok
+        rw [ite_eq_right hlen] at hok
         cases hfing : fingerprintOf tx with
         | none =>
           simp only [hfing, Except.ok.injEq, Prod.mk.injEq] at hok
@@ -905,16 +905,16 @@ theorem putTxn_frame {s : State} {au : MemberId} {r : RealmId} {tx : Transaction
           intro t ha hr hb hm hid _
           exact ⟨_, by
             simp only [putTxn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
-              Except.pure, ← checkPostings_congr ha hr hb hm, hchk, hval, hvv, if_neg hlegs,
-              hfing, ← hid, ← keptPred_congr ha hr, if_neg hlen] <;> rfl⟩
+              Except.pure, ← checkPostings_congr ha hr hb hm, hchk, hval, hvv, ite_eq_right hlegs,
+              hfing, ← hid, ← keptPred_congr ha hr, ite_eq_right hlen] <;> rfl⟩
         | some f =>
           simp only [hfing] at hok
           by_cases hdup : (s.fingerprints.contains f &&
               ((s.txn? tx.id).bind fingerprintOf) != some f) = true
-          · rw [if_pos hdup] at hok; simp at hok
-          · rw [if_neg hdup] at hok
+          · rw [ite_eq_left hdup] at hok; simp at hok
+          · rw [ite_eq_right hdup] at hok
             by_cases hnew : (!s.fingerprints.contains f) = true
-            · rw [if_pos hnew] at hok
+            · rw [ite_eq_left hnew] at hok
               simp only [Except.ok.injEq, Prod.mk.injEq] at hok
               obtain ⟨rfl, rfl⟩ := hok
               refine ⟨_, some f, by simp, rfl, ?_⟩
@@ -922,9 +922,9 @@ theorem putTxn_frame {s : State} {au : MemberId} {r : RealmId} {tx : Transaction
               exact ⟨_, by
                 simp only [putTxn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
                   Except.pure, ← checkPostings_congr ha hr hb hm, hchk, hval, hvv,
-                  if_neg hlegs, hfing, ← hid, ← hfp f rfl, ← keptPred_congr ha hr, if_neg hlen,
-                  if_neg hdup, if_pos hnew] <;> rfl⟩
-            · rw [if_neg hnew] at hok
+                  ite_eq_right hlegs, hfing, ← hid, ← hfp f rfl, ← keptPred_congr ha hr, ite_eq_right hlen,
+                  ite_eq_right hdup, ite_eq_left hnew] <;> rfl⟩
+            · rw [ite_eq_right hnew] at hok
               simp only [Except.ok.injEq, Prod.mk.injEq] at hok
               obtain ⟨rfl, rfl⟩ := hok
               refine ⟨_, none, by simp, rfl, ?_⟩
@@ -932,8 +932,8 @@ theorem putTxn_frame {s : State} {au : MemberId} {r : RealmId} {tx : Transaction
               exact ⟨_, by
                 simp only [putTxn, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
                   Except.pure, ← checkPostings_congr ha hr hb hm, hchk, hval, hvv,
-                  if_neg hlegs, hfing, ← hid, ← hfp f rfl, ← keptPred_congr ha hr, if_neg hlen,
-                  if_neg hdup, if_neg hnew] <;> rfl⟩
+                  ite_eq_right hlegs, hfing, ← hid, ← hfp f rfl, ← keptPred_congr ha hr, ite_eq_right hlen,
+                  ite_eq_right hdup, ite_eq_right hnew] <;> rfl⟩
 
 /-! ## Every rebasable operation is one write -/
 
@@ -983,11 +983,11 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
   case putTransaction tx =>
     simp only [applyChecked, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
     by_cases h1 : tx.postings.isEmpty = true
-    · rw [if_pos h1] at hok; simp at hok
-    rw [if_neg h1] at hok
+    · rw [ite_eq_left h1] at hok; simp at hok
+    rw [ite_eq_right h1] at hok
     by_cases h2 : (tx.state != TxnState.posted) = true
-    · rw [if_pos h2] at hok; simp at hok
-    rw [if_neg h2] at hok
+    · rw [ite_eq_left h2] at hok; simp at hok
+    rw [ite_eq_right h2] at hok
     cases hg : putGuard s au r tx with
     | error e => simp only [hg] at hok; simp at hok
     | ok gu =>
@@ -1015,7 +1015,7 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
       have hgu : putGuard u au r tx = .ok () := by
         rw [← putGuard_congr hu.accounts hu.realms hu.budgets hu.members htx]; exact hg
       simp only [applyChecked, bind, Except.bind, throw, throwThe, MonadExceptOf.throw,
-        if_neg h1, if_neg h2, hgu]
+        ite_eq_right h1, ite_eq_right h2, hgu]
       exact hcs'
   case deleteTransaction id =>
     simp only [applyChecked, bind, Except.bind, pure, Except.pure] at hok
@@ -1044,14 +1044,14 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
   case raiseClaim tx =>
     simp only [applyChecked, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
     by_cases h1 : (tx.state != TxnState.pending) = true
-    · rw [if_pos h1] at hok; simp at hok
-    rw [if_neg h1] at hok
+    · rw [ite_eq_left h1] at hok; simp at hok
+    rw [ite_eq_right h1] at hok
     by_cases h2 : (tx.postings.length != 2) = true
-    · rw [if_pos h2] at hok; simp at hok
-    rw [if_neg h2] at hok
+    · rw [ite_eq_left h2] at hok; simp at hok
+    rw [ite_eq_right h2] at hok
     by_cases h3 : (Pendings.amount tx).minor ≤ 0
-    · rw [if_pos h3] at hok; simp at hok
-    rw [if_neg h3] at hok
+    · rw [ite_eq_left h3] at hok; simp at hok
+    rw [ite_eq_right h3] at hok
     cases hrecv : Pendings.receiver? tx with
     | none => simp only [hrecv] at hok; simp at hok
     | some recv =>
@@ -1061,8 +1061,8 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
       | some pay =>
         simp only [hpay] at hok
         by_cases h4 : (recv == pay) = true
-        · rw [if_pos h4] at hok; simp at hok
-        rw [if_neg h4] at hok
+        · rw [ite_eq_left h4] at hok; simp at hok
+        rw [ite_eq_right h4] at hok
         obtain ⟨w, fp, hfp, hs', hall⟩ := putTxn_frame hok
         refine ⟨Delta.txnPut tx.id.val w fp, ?_, hs', ?_⟩
         · intro k hk
@@ -1085,7 +1085,7 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
               simp)))
           refine ⟨cs', ?_⟩
           simp only [applyChecked, bind, Except.bind, throw, throwThe, MonadExceptOf.throw,
-            if_neg h1, if_neg h2, if_neg h3, hrecv, hpay, if_neg h4]
+            ite_eq_right h1, ite_eq_right h2, ite_eq_right h3, hrecv, hpay, ite_eq_right h4]
           exact hcs'
   case putLabel l =>
     simp only [applyChecked, bind, Except.bind, pure, Except.pure] at hok
@@ -1108,7 +1108,7 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
   case putParty p =>
     simp only [applyChecked, bind, Except.bind, pure, Except.pure] at hok
     by_cases hmine : ((s.member? au).map (·.party) != some p.id) = true
-    · rw [if_pos hmine] at hok
+    · rw [ite_eq_left hmine] at hok
       cases hg : ofThisRealm? Party.name Party.realm r (s.party? p.id) with
       | error e => simp only [hg] at hok; simp at hok
       | ok gu =>
@@ -1126,8 +1126,8 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
           have hm : u.member? au = s.member? au := by simp only [State.member?, hu.members]
           exact ⟨_, by
             simp only [applyChecked, bind, Except.bind, pure, Except.pure, hp, hm,
-              if_pos hmine, hg] <;> rfl⟩
-    · rw [if_neg hmine] at hok
+              ite_eq_left hmine, hg] <;> rfl⟩
+    · rw [ite_eq_right hmine] at hok
       simp only [Except.ok.injEq, Prod.mk.injEq] at hok
       refine ⟨{ parties := .put p.id.val { p with realm := (((s.party? p.id).map (·.realm)).getD r) } }, ?_, hok.1.symm, ?_⟩
       · intro k hk
@@ -1141,13 +1141,13 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
         have hm : u.member? au = s.member? au := by simp only [State.member?, hu.members]
         exact ⟨_, by
           simp only [applyChecked, bind, Except.bind, pure, Except.pure, hp, hm,
-            if_neg hmine] <;> rfl⟩
+            ite_eq_right hmine] <;> rfl⟩
   case putGroup g =>
     simp only [applyChecked, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
       Except.pure] at hok
     by_cases hempty : g.members.isEmpty = true
-    · rw [if_pos hempty] at hok; simp at hok
-    rw [if_neg hempty] at hok
+    · rw [ite_eq_left hempty] at hok; simp at hok
+    rw [ite_eq_right hempty] at hok
     cases hg : ofThisRealm? PartyGroup.name PartyGroup.realm r s.groups[g.name]? with
     | error e => simp only [hg] at hok; simp at hok
     | ok gu =>
@@ -1164,7 +1164,7 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
           (hu.groups g.name (mem_footprint_entity (by simp [Op.touchesEntities]))).symm
         exact ⟨_, by
           simp only [applyChecked, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
-            Except.pure, if_neg hempty, hn, hg] <;> rfl⟩
+            Except.pure, ite_eq_right hempty, hn, hg] <;> rfl⟩
   case deleteGroup name =>
     simp only [applyChecked, bind, Except.bind, pure, Except.pure] at hok
     cases hg : ofThisRealm? PartyGroup.name PartyGroup.realm r s.groups[name]? with
@@ -1263,8 +1263,8 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
     | some b =>
       simp only [hblob] at hok
       by_cases hmine : (b.registeredBy != au && !s.canAdminister au b.realm) = true
-      · rw [if_pos hmine] at hok; simp at hok
-      rw [if_neg hmine] at hok
+      · rw [ite_eq_left hmine] at hok; simp at hok
+      rw [ite_eq_right hmine] at hok
       simp only [Except.ok.injEq, Prod.mk.injEq] at hok
       let rewrapped : BlobState :=
         { b with realm := r, file := { b.file with
@@ -1281,7 +1281,7 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
           simp only [applyChecked, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
             Except.pure,
             ← hu.blobs file.sha256 (mem_footprint_entity (by simp [Op.touchesEntities])),
-            hblob, ← canAdminister_congr hu.realms, if_neg hmine] <;> rfl⟩
+            hblob, ← canAdminister_congr hu.realms, ite_eq_right hmine] <;> rfl⟩
     | none =>
       simp only [hblob, Except.ok.injEq, Prod.mk.injEq] at hok
       refine ⟨{ blobs := .put file.sha256 { file := file, registeredBy := au, realm := r } }, ?_,
@@ -1314,7 +1314,7 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
       | some b =>
         simp only [hblob] at hok
         by_cases hhas : tx.attachments.contains sha = true
-        · rw [if_pos hhas] at hok
+        · rw [ite_eq_left hhas] at hok
           simp only [Except.ok.injEq, Prod.mk.injEq] at hok
           refine ⟨{}, by simp [Delta.keys, Upd.key], hok.1.symm, ?_⟩
           intro u hu
@@ -1324,8 +1324,8 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
                 (by simp [Op.touchesTxns]))), hget,
               ← checkOwnLegs_congr hu.accounts hu.realms hu.budgets hu.members, hlegs,
               ← hu.blobs sha (mem_footprint_entity (by simp [Op.touchesEntities])), hblob,
-              if_pos hhas] <;> rfl⟩
-        · rw [if_neg hhas] at hok
+              ite_eq_left hhas] <;> rfl⟩
+        · rw [ite_eq_right hhas] at hok
           simp only [Except.ok.injEq, Prod.mk.injEq] at hok
           let attached : Transaction := { tx with attachments := tx.attachments ++ [sha] }
           refine ⟨{ txns := .put tx.id.val attached }, ?_, hok.1.symm, ?_⟩
@@ -1343,13 +1343,13 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
                   (by simp [Op.touchesTxns]))), hget,
                 ← checkOwnLegs_congr hu.accounts hu.realms hu.budgets hu.members, hlegs,
                 ← hu.blobs sha (mem_footprint_entity (by simp [Op.touchesEntities])), hblob,
-                if_neg hhas] <;> rfl⟩
+                ite_eq_right hhas] <;> rfl⟩
   case forgetBlob sha =>
     simp only [applyChecked, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
       Except.pure] at hok
     by_cases hadm : (!s.canAdminister au r) = true
-    · rw [if_pos hadm] at hok; simp at hok
-    rw [if_neg hadm] at hok
+    · rw [ite_eq_left hadm] at hok; simp at hok
+    rw [ite_eq_right hadm] at hok
     cases hblob : s.blob? sha with
     | none => simp only [hblob] at hok; simp at hok
     | some b =>
@@ -1368,7 +1368,7 @@ theorem applyOp_frame {o : Op} {au : MemberId} {r : RealmId} {s s' : State} {cs 
       · intro u hu
         exact ⟨_, by
           simp only [applyChecked, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
-            Except.pure, ← canAdminister_congr hu.realms, if_neg hadm,
+            Except.pure, ← canAdminister_congr hu.realms, ite_eq_right hadm,
             ← hu.blobs sha (mem_footprint_entity (by simp [Op.touchesEntities])),
             hblob, hhere] <;> rfl⟩
   case detach txn sha =>

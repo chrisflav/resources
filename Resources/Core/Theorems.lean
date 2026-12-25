@@ -261,16 +261,16 @@ private theorem checkPostings_cons {s : State} {author : MemberId} {realm : Real
     simp only [hacc] at h
     have hacc' := accountOf_reads hacc
     by_cases h1 : (!visible s realm acc) = true
-    · rw [if_pos h1] at h; simp at h
-    · rw [if_neg h1] at h
+    · rw [ite_eq_left h1] at h; simp at h
+    · rw [ite_eq_right h1] at h
       by_cases h2 : acc.closedOn.isSome = true
-      · rw [if_pos h2] at h; simp at h
-      · rw [if_neg h2] at h
+      · rw [ite_eq_left h2] at h; simp at h
+      · rw [ite_eq_right h2] at h
         by_cases h3 :
             (!(allowed.contains q.account || s.canPostLegIn author realm acc q.amount.minor))
             = true
-        · rw [if_pos h3] at h; simp at h
-        · rw [if_neg h3] at h
+        · rw [ite_eq_left h3] at h; simp at h
+        · rw [ite_eq_right h3] at h
           simp only [Bool.not_eq_true', Bool.not_eq_false] at h1
           exact ⟨⟨acc, hacc', h1⟩, h⟩
 
@@ -498,16 +498,16 @@ theorem putTxn_spec {s s' : State} {author : MemberId} {r : RealmId} {t : Transa
       obtain ⟨hv, hb⟩ := validate_val hval
       simp only [hval, hv, kept_nil h, List.nil_append] at hok
       by_cases hlegs : (t.state == .pending && t.postings.length != 2) = true
-      · rw [if_pos hlegs] at hok; simp at hok
-      rw [if_neg hlegs] at hok
+      · rw [ite_eq_left hlegs] at hok; simp at hok
+      rw [ite_eq_right hlegs] at hok
       have htwo : t.state = .pending → t.postings.length = 2 := fun hst => by
         simpa [hst] using hlegs
       refine ⟨hb, fun p hp => by
         obtain ⟨a, ha, -⟩ := account_of_checkPostings h hchk p hp
         simp [ha], ?_⟩
       by_cases hlen : t.postings.length > maxPostings
-      · rw [if_pos hlen] at hok; simp at hok
-      rw [if_neg hlen] at hok
+      · rw [ite_eq_left hlen] at hok; simp at hok
+      rw [ite_eq_right hlen] at hok
       split at hok
       · split at hok
         · simp at hok
@@ -787,7 +787,7 @@ theorem inv_erase_account {r : RealmId} {s s' : State} {id : AccountId} (h : Inv
       show ((s'.accounts)[p.account.val]?).isSome
       rw [hacc, Std.HashMap.getElem?_erase]
       simp only [beq_iff_eq]
-      rw [if_neg (fun hc => hval hc.symm)]
+      rw [ite_eq_right (fun hc => hval hc.symm)]
       exact hx
     · exact Bool.or_eq_true _ _ |>.mpr (Or.inr hx)
   · intro k' a' hk'
@@ -1507,7 +1507,7 @@ theorem inv_applyOp {s s' : State} {author : MemberId} {r : RealmId} {op : Op} {
       simp only [checkRights, bind, Except.bind, throw, throwThe,
         MonadExceptOf.throw] at hrights
       by_cases hc : (target != r) = true
-      · rw [if_pos hc] at hrights; simp at hrights
+      · rw [ite_eq_left hc] at hrights; simp at hrights
       · simpa using hc
     simp only [applyChecked, bind, Except.bind, pure, Except.pure, throw, throwThe,
       MonadExceptOf.throw] at hok
@@ -1687,9 +1687,9 @@ private theorem netIn_add_netIn (b m : AccountId) (c : String) (hne : b ≠ m) :
     have ih := netIn_add_netIn b m c hne ps (fun q hq => hall q (by simp [hq]))
     simp only [List.map_cons, List.sum_cons, Posting.netIn]
     rcases hall p (by simp) with hb | hm
-    · rw [if_pos hb, if_neg (fun hc : p.account = m => hne (by rw [← hb, hc]))]
+    · rw [ite_eq_left hb, ite_eq_right (fun hc : p.account = m => hne (by rw [← hb, hc]))]
       omega
-    · rw [if_pos hm, if_neg (fun hc : p.account = b => hne (by rw [← hc, hm]))]
+    · rw [ite_eq_left hm, ite_eq_right (fun hc : p.account = b => hne (by rw [← hc, hm]))]
       omega
 
 /--
@@ -1718,11 +1718,11 @@ private theorem sum_netIn_add_rest (a : AccountId) (c : String) : ∀ ps : List 
     by_cases h : p.account = a
     · simp only [List.map_cons, List.sum_cons, List.filter_cons]
       rw [show Posting.netIn a c p = Posting.net c p from by simp [Posting.netIn, h],
-        if_neg (by simp [h] : ¬(p.account != a) = true)]
+        ite_eq_right (by simp [h] : ¬(p.account != a) = true)]
       omega
     · simp only [List.map_cons, List.sum_cons, List.filter_cons]
       rw [show Posting.netIn a c p = 0 from by simp [Posting.netIn, h],
-        if_pos (by simp [h] : (p.account != a) = true)]
+        ite_eq_left (by simp [h] : (p.account != a) = true)]
       simp only [List.map_cons, List.sum_cons]
       omega
 
@@ -1732,7 +1732,7 @@ private theorem sum_netIn_eq_zero (a : AccountId) (c : String) : ∀ ps : List P
   | [], _ => by simp
   | p :: ps, h => by
     have ih := sum_netIn_eq_zero a c ps (fun q hq => h q (by simp [hq]))
-    simp only [List.map_cons, List.sum_cons, Posting.netIn, if_neg (h p (by simp))]
+    simp only [List.map_cons, List.sum_cons, Posting.netIn, ite_eq_right (h p (by simp))]
     omega
 
 /--

@@ -144,7 +144,7 @@ theorem decNatGo_encNat : ∀ (n shift acc : Nat) (rest : List UInt8), (n ≠ 0 
         rcases hok with hn | hs
         · exact fun hc => hn hc.1
         · exact fun hc => hc.2 hs
-      simp only [List.cons_append, List.nil_append, decNatGo, hb, if_pos h, if_neg hne]
+      simp only [List.cons_append, List.nil_append, decNatGo, hb, ite_eq_left h, ite_eq_right hne]
     · next h =>
       have hm : n % 128 < 128 := Nat.mod_lt _ (by omega)
       have hb : (UInt8.ofNat (n % 128 + 128)).toNat = n % 128 + 128 :=
@@ -161,7 +161,7 @@ theorem decNatGo_encNat : ∀ (n shift acc : Nat) (rest : List UInt8), (n ≠ 0 
         have hsub : n % 128 + 128 - 128 = n % 128 := by omega
         rw [hsub, Nat.mul_assoc, Nat.add_assoc, ← Nat.mul_add, hmd]
       simp only [List.cons_append, decNatGo, hb,
-        if_neg (by omega : ¬ n % 128 + 128 < 128), hrec, harith]
+        ite_eq_right (by omega : ¬ n % 128 + 128 < 128), hrec, harith]
 
 /-- LEB128 round-trips, for every natural and whatever follows it. -/
 @[simp] theorem decNat_encNat (n : Nat) (rest : List UInt8) :
@@ -261,9 +261,9 @@ instance : LawfulCodec Int where
     by_cases h : i < 0
     · obtain ⟨k, hk⟩ : ∃ k, i.natAbs = k + 1 := ⟨i.natAbs - 1, by omega⟩
       have hval : -((k + 1 : Nat) : Int) = i := by omega
-      simp only [Codec.toBytes, Codec.ofBytes, encInt, if_pos h, tagged, List.append_assoc,
+      simp only [Codec.toBytes, Codec.ofBytes, encInt, ite_eq_left h, tagged, List.append_assoc,
         decInt, decNat_encNat, hk, hval]
-    · simp only [Codec.toBytes, Codec.ofBytes, encInt, if_neg h, tagged, List.append_assoc,
+    · simp only [Codec.toBytes, Codec.ofBytes, encInt, ite_eq_right h, tagged, List.append_assoc,
         decInt, decNat_encNat, Option.map_some]
       have : (i.natAbs : Int) = i := by omega
       simp [this]
@@ -381,7 +381,7 @@ instance : Codec String where
 
 /-- UTF-8 bytes that came from a string are valid, so they decode back to it. -/
 @[simp] theorem fromUTF8?_toUTF8 (s : String) : String.fromUTF8? s.toUTF8 = some s := by
-  simp only [String.toUTF8_eq_toByteArray, String.fromUTF8?, dif_pos s.isValidUTF8]
+  simp only [String.toUTF8_eq_toByteArray, String.fromUTF8?, dite_eq_left s.isValidUTF8]
   rfl
 
 instance : LawfulCodec String where
@@ -501,19 +501,19 @@ theorem encNat_decNatGo : ∀ (bs : List UInt8) (shift acc n : Nat) (rest : List
   | b :: bs, shift, acc, n, rest, hs, h => by
     simp only [decNatGo] at h
     by_cases hlt : b.toNat < 128
-    · rw [if_pos hlt] at h
+    · rw [ite_eq_left hlt] at h
       by_cases hz : b.toNat = 0 ∧ shift ≠ 1
-      · rw [if_pos hz] at h; simp at h
-      · rw [if_neg hz] at h
+      · rw [ite_eq_left hz] at h; simp at h
+      · rw [ite_eq_right hz] at h
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
         refine ⟨b.toNat, rfl, ?_, ?_⟩
-        · rw [encNat, if_pos hlt, UInt8.ofNat_toNat]
+        · rw [encNat, ite_eq_left hlt, UInt8.ofNat_toNat]
           simp
         · by_cases hone : shift = 1
           · exact Or.inr hone
           · exact Or.inl (fun hc => hz ⟨hc, hone⟩)
-    · rw [if_neg hlt] at h
+    · rw [ite_eq_right hlt] at h
       have hs' : 0 < shift * 128 := by omega
       obtain ⟨m, hn, hbs, hm⟩ := encNat_decNatGo bs (shift * 128)
         (acc + shift * (b.toNat - 128)) n rest hs' h
@@ -527,7 +527,7 @@ theorem encNat_decNatGo : ∀ (bs : List UInt8) (shift acc n : Nat) (rest : List
       · have hmod : (b.toNat - 128 + 128 * m) % 128 = b.toNat - 128 := by omega
         have hdiv : (b.toNat - 128 + 128 * m) / 128 = m := by omega
         have hback : b.toNat - 128 + 128 = b.toNat := by omega
-        rw [encNat, if_neg (by omega), hmod, hdiv, hback, UInt8.ofNat_toNat, hbs]
+        rw [encNat, ite_eq_right (by omega), hmod, hdiv, hback, UInt8.ofNat_toNat, hbs]
         simp
 
 /-- A LEB128 natural the reader accepted is the one the writer would have written. -/
@@ -586,7 +586,7 @@ instance : CanonicalCodec Int where
           have hz : ¬ ((m : Int) < 0) := by omega
           have habs : (m : Int).natAbs = m := by omega
           rw [encNat_decNat bs 0 r hn, encNat_decNat r m r' hm]
-          simp [Codec.toBytes, encInt, if_neg hz, habs, tagged, List.append_assoc]
+          simp [Codec.toBytes, encInt, ite_eq_right hz, habs, tagged, List.append_assoc]
       | 1 =>
         simp only [hn] at h
         cases hm : decNat r with
@@ -894,7 +894,7 @@ theorem decode_encode {α : Type} [Codec α] [Wellformed α] [LawfulCodec α] (x
   have h2 := LawfulCodec.ofBytes_toBytes x ([] : List UInt8)
   simp only [decode, h, List.append_nil] at *
   rw [h2]
-  exact if_pos hwf
+  exact ite_eq_left hwf
 
 end Codec
 
