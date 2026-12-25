@@ -107,9 +107,9 @@ package resources where
   -- places a libsodium symbol has to resolve.
   moreLinkArgs := sodiumLinkFlags
 
-require leansqlite from git "https://github.com/leanprover/leansqlite" @ "v4.33.0"
+require leansqlite from git "https://github.com/leanprover/leansqlite" @ "v4.37.0"
 
-require Cli from git "https://github.com/leanprover/lean4-cli" @ "v4.33.0"
+require Cli from git "https://github.com/leanprover/lean4-cli" @ "v4.37.0"
 
 /-- The C half of the libsodium binding, compiled against whatever `pkg-config` found. -/
 target sodium_shim.o pkg : FilePath := do
