@@ -405,7 +405,7 @@ private theorem sum_net_eq_zero_of_not_mem (c : String) :
   | p :: ps, h => by
     simp only [List.map_cons, List.mem_cons, not_or] at h
     simp only [List.map_cons, List.sum_cons, Posting.net]
-    rw [if_neg (fun hc => h.1 hc.symm), sum_net_eq_zero_of_not_mem c ps h.2]
+    rw [ite_eq_right (fun hc => h.1 hc.symm), sum_net_eq_zero_of_not_mem c ps h.2]
     simp
 
 /-- A balanced transaction nets to zero in *every* commodity, not only the ones it mentions. -/

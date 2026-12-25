@@ -101,14 +101,14 @@ instance : LawfulCodec Date :=
   Codec.lawful_ofRetract (fun d => by
     have hm : (Internal.Bounded.LE.ofInt (lo := 1) (hi := 12) d.month.val
         : Option Month.Ordinal) = some d.month := by
-      rw [Internal.Bounded.LE.ofInt, dif_pos d.month.property]
+      rw [Internal.Bounded.LE.ofInt, dite_eq_left d.month.property]
       rfl
     have hd : (Internal.Bounded.LE.ofInt (lo := 1) (hi := 31) d.day.val
         : Option Day.Ordinal) = some d.day := by
-      rw [Internal.Bounded.LE.ofInt, dif_pos d.day.property]
+      rw [Internal.Bounded.LE.ofInt, dite_eq_left d.day.property]
       rfl
     simp only [Date.triple, Date.ofTriple, hm, hd, PlainDate.ofYearMonthDay?]
-    exact (dif_pos d.valid).trans rfl)
+    exact (dite_eq_left d.valid).trans rfl)
 
 /--
 A date the ledger will take: one whose year is between `minYear` and `maxYear`.
@@ -949,7 +949,7 @@ theorem ofBytes_toBytes (s : State) (h : s.Canonical) (rest : List UInt8) :
       fun p => if p.1.canonical then some (StateWire.state p.1, p.2) else none)
     = some (s.wire.state, rest)
   simp only [LawfulCodec.ofBytes_toBytes, Option.bind_some]
-  exact if_pos h
+  exact ite_eq_left h
 
 /--
 The remaining obligation, stated and not proved here.
